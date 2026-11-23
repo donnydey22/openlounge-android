@@ -676,6 +676,14 @@ public class MainActivity extends AppCompatActivity implements SessionBridge.Hos
             String q = data.getEncodedQuery();
             return (q == null || q.length() > 2000) ? "/auth/complete" : "/auth/complete?" + q;
         }
+        if (data != null && "https".equals(data.getScheme()) && "openlounge.app".equals(data.getHost())) {
+            String path = data.getEncodedPath();
+            if (path != null && path.matches("^/call/[A-Za-z0-9_-]{1,64}$")) {
+                String q = data.getEncodedQuery();
+                return q == null || q.isEmpty() ? path : (q.length() <= 300 && !q.contains("\\") ? path + "?" + q : path);
+            }
+            return null;
+        }
         String p = i.getStringExtra(OpenLoungeMessagingService.EXTRA_OPEN_PATH);
         // relative in-app paths only ("/room/x", "/messages/u_1") — never another origin
         if (p == null || !p.startsWith("/") || p.startsWith("//") || p.contains("\\") || p.length() > 300) return null;
@@ -707,7 +715,7 @@ public class MainActivity extends AppCompatActivity implements SessionBridge.Hos
         // client-side navigation keeps the socket/session alive; full load as fallback
         // Accept on a warm page: accept in place (no navigation/reboot; same as iOS 0.3.11) — web __olAcceptCall
         String acceptId = null;
-        java.util.regex.Matcher m = java.util.regex.Pattern.compile("^/call/([A-Za-z0-9-]{8,64})\\?accept=1").matcher(p);
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("^/call/([A-Za-z0-9_-]{1,64})\\?accept=1(?:&.*)?$").matcher(p);
         if (m.find()) acceptId = m.group(1);
         String pre = acceptId == null ? "" : "try{if(window.__olAcceptCall&&window.__olAcceptCall(" + JSONObject.quote(acceptId) + "))return 1}catch(e){}";
         String js = "(function(){" + pre + "try{if(window.next&&window.next.router){window.next.router.push(" + JSONObject.quote(p) + ");return 1}}catch(e){}location.assign("
@@ -1111,7 +1119,8 @@ public class MainActivity extends AppCompatActivity implements SessionBridge.Hos
             String st = d.optString("state", "");
             String cid = d.optString("callId", "");
             if ("connected".equals(st)) handler.post(() -> NativeCallScreen.onNativeMediaFlowing(cid));
-            else if ("failed".equals(st) || "ended".equals(st)) handler.post(() -> NativeCallScreen.onNativeMediaEnded(cid));
+            else if ("failed".equals(st)) { String reason = d.optString("reason", ""); handler.post(() -> NativeCallScreen.onNativeMediaFailed(cid, reason)); }
+            else if ("ended".equals(st)) handler.post(() -> NativeCallScreen.onNativeMediaEnded(cid));
             else if ("remote-video".equals(st)) { boolean on = d.optBoolean("on", false); handler.post(() -> NativeCallScreen.onRemoteVideo(cid, on)); }
             else if ("camera-unavailable".equals(st)) handler.post(() -> NativeCallScreen.onCameraUnavailable(cid));
             else if ("remote-muted".equals(st)) { boolean on = d.optBoolean("on", false); handler.post(() -> NativeCallScreen.onRemoteMuted(cid, on)); }
@@ -1558,12 +1567,19 @@ public class MainActivity extends AppCompatActivity implements SessionBridge.Hos
         }
         activityForeground = false;
         if (CallMediaCoordinator.getHost() == this) CallMediaCoordinator.setHost(null);
-        if (live.get() == this) live = new WeakReference<>(null);
         if (isFinishing()) {
-            if (callId != null || CallMediaCoordinator.isActive()) CallDiskLog.mark("activity-finish-during-call", "callId=" + callId);
+            if (callId != null || CallMediaCoordinator.isActive()) {
+                CallDiskLog.mark("activity-finish-during-call", "callId=" + callId);
+                if (callId != null) {
+                    try { dispatchNativeCall(new JSONObject().put("type", "call:hangup").put("callId", callId).put("reason", "activity-finish").toString()); }
+                    catch (Exception ignored) {}
+                }
+                CallMediaCoordinator.closeAll("activity-finish");
+            }
             CallService.stop(this);
             callAudio(false);
         }
+        if (live.get() == this) live = new WeakReference<>(null);
         handler.removeCallbacksAndMessages(null);
         if (fsiDialog != null && fsiDialog.isShowing()) fsiDialog.dismiss();
         if (webView != null) {

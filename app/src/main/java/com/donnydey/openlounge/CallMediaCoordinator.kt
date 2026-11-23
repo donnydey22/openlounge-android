@@ -35,6 +35,12 @@ object CallMediaCoordinator {
     @Volatile private var callId: String? = null
     /** in-call route pick from the call screen: null = automatic (headset first, else video->speaker / audio->earpiece) */
     @Volatile private var speakerPick: Boolean? = null
+    private const val ACCEPT_TIMEOUT_MS = 20_000L
+    private const val CONNECT_TIMEOUT_MS = 45_000L
+    private var acceptGeneration = 0L
+    private var connectionGeneration = 0L
+    private var acceptTimeout: Runnable? = null
+    private var connectTimeout: Runnable? = null
 
     @JvmStatic fun handle(cmdJson: String, done: (Boolean, String?, String?) -> Unit) {
         val c = runCatching { JSONObject(cmdJson) }.getOrNull() ?: return done(false, null, "bad command")
@@ -49,9 +55,11 @@ object CallMediaCoordinator {
                 .put("available", OlcallRoute.deviceSupported(android.os.Build.VERSION.SDK_INT, android.os.Build.SUPPORTED_ABIS.toList())).toString(), null)
             "connect" -> {
                 val id = c.optString("callId"); if (id.isEmpty()) return done(false, null, "callId required")
+                val freshEntry = callId != id || olcall == null
                 callId = id
                 val media = c.optJSONObject("media")
-                val wantVideo = c.optBoolean("video")
+                val wantVideo = LinkJoinPolicy.videoOnAtEntry(c)
+                if (freshEntry && LinkJoinPolicy.micFgsBeforeConnect(c)) muted = false // fresh link entry opens mic ON
                 val action = if (wantVideo) OlCallPermissions.Action.START_OR_ACCEPT_VIDEO
                     else OlCallPermissions.Action.START_OR_ACCEPT_AUDIO
                 // mic (audio) or mic+camera in one combined request (video), only at this connect tap; denial is silent
@@ -63,8 +71,8 @@ object CallMediaCoordinator {
                         OlCallLogs.failedBeforeStart(id, media?.optString("token"), wantVideo, "olcall-unavailable")
                         return@camOrAudio done(false, null, "olcall-unavailable")
                     }
-                    // Link join (Open Lounge Audio link): nothing rang, so no call:outgoing / Accept started the call
-                    // foreground service. Start it now, at the user's tap and before Connecting, so Android 14+
+                    // A direct link join may not have run Accept even though its ring overlays the live room.
+                    // Start the foreground service now, at the user's tap and before Connecting, so Android 14+
                     // grants the microphone type; the server drives Idle -> JoiningUrl -> Connecting on join.
                     if (LinkJoinPolicy.micFgsBeforeConnect(c)) appCtx?.let { CallService.start(it, id, c.optString("name"), false, true) }
                     startOlcall(id, media!!, wantVideo, c.optString("peerId"), done)
@@ -72,8 +80,11 @@ object CallMediaCoordinator {
             }
             "camera" -> {
                 val on = c.optBoolean("on"); val face = c.optString("facing", "user")
-                if (!on) main.post { camera(false, face, done) }
+                val id = callId; val generation = connectionGeneration
+                if (!on) main.post { if (callId == id && generation == connectionGeneration) camera(false, face, done) else done(false, null, "cancelled") }
                 else ensurePerms(OlCallPermissions.Action.TOGGLE_VIDEO_ON) { ok ->
+                    // A permission result belongs to the call/generation that requested it, never its successor.
+                    if (callId != id || generation != connectionGeneration) return@ensurePerms done(false, null, "cancelled")
                     // denied camera mid-call: leave the call on audio, no rationale / no camera-unavailable toast
                     if (!ok) return@ensurePerms done(false, null, "permission-denied")
                     camera(true, face, done)
@@ -81,7 +92,12 @@ object CallMediaCoordinator {
             }
             "mute" -> { val m = c.optBoolean("muted"); muted = m; olcall?.setMuted(m); done(true, "true", null) }
             "speaker" -> { setSpeaker(c.optBoolean("on")); done(true, "true", null) }
-            "restartIce" -> done(true, "true", null) // tgcalls handles network changes itself
+            "restartIce" -> {
+                val current = olcall
+                if (current == null || callId == null) done(false, null, "no active olcall")
+                else if (!current.restartIce()) done(false, null, "olcall not connected")
+                else done(true, JSONObject().put("accepted", true).toString(), null) // recovery request, not a fake completion
+            }
             "end" -> { closeAll("page-end"); done(true, "true", null) }
             else -> done(false, null, "unknown op: $op")
         }
@@ -89,6 +105,11 @@ object CallMediaCoordinator {
 
     private fun camera(on: Boolean, face: String, done: (Boolean, String?, String?) -> Unit) {
         val oc = olcall ?: return done(false, null, "no call")
+        if (on && !CallService.cameraEnableAllowed()) {
+            // Keep the audio call alive, but never capture in background without the corresponding camera FGS type.
+            host?.emit(JSONObject().put("state", "camera-unavailable").put("callId", callId).toString())
+            return done(false, null, "camera-requires-foreground")
+        }
         oc.camera(on, face)
         appCtx?.let { CallService.setCamera(it, on) } // t6107u: camera FGS type follows the camera
         if (on && !videoOn) { videoOn = true; host?.nativeCallVideo(true) }
@@ -116,13 +137,19 @@ object CallMediaCoordinator {
         main.post {
             val ctx = appCtx ?: return@post done(false, null, "no context")
             if (callId != id) return@post done(false, null, "cancelled")
+            val generation = ++connectionGeneration
+            fun current() = generation == connectionGeneration && callId == id
             CallService.setCamera(ctx, wantVideo) // t6107u: a call that starts with the camera on claims the camera type
             olcall?.let { it.hangup("replaced"); olcall = null; NativeCallVideo.endOlcall() }
             var answered = false
-            val oc = OlcallCall(ctx, id, media, wantVideo, peerId,
+            lateinit var oc: OlcallCall
+            oc = OlcallCall(ctx, id, media, wantVideo, peerId,
                 // server call:state on this leg's socket -> every call screen (single writer: the olcall server)
                 onLifecycle = { l -> main.post { NativeCallScreen.onServerLifecycle(l) } },
                 onConnected = {
+                    if (!current()) return@OlcallCall
+                    connectTimeout?.let(main::removeCallbacks)
+                    acceptTimeout?.let(main::removeCallbacks)
                     active = true; host?.nativeCallAudio(true)
                     if (muted) olcall?.setMuted(true)
                     speakerPick?.let { olcall?.setSpeaker(it) }
@@ -131,28 +158,49 @@ object CallMediaCoordinator {
                         done(true, JSONObject().put("engine", "tgcalls").put("path", "olcall").put("video", wantVideo).toString(), null) }
                 },
                 onMediaFlowing = {
+                    if (!current()) return@OlcallCall
                     CallDiskLog.mark("media-flowing", "callId=$id")
                     mediaFlowingId = id
                 },
                 onRemoteVideo = { on ->
+                    if (!current()) return@OlcallCall
                     if (on && !videoOn) { videoOn = true; host?.nativeCallVideo(true) }
                     host?.emit(JSONObject().put("state", "remote-video").put("callId", id).put("on", on).toString())
                 },
                 onRoute = { route, speaker ->
-                    host?.emit(JSONObject().put("type", "call:audioRoute").put("callId", id).put("route", route).put("speaker", speaker).toString())
+                    if (current()) host?.emit(JSONObject().put("type", "call:audioRoute").put("callId", id).put("route", route).put("speaker", speaker).toString())
                 },
                 onEnded = { reason, wasConnected ->
+                    if (!current()) return@OlcallCall
+                    connectTimeout?.let(main::removeCallbacks)
                     CallDiskLog.mark("olcall-ended", "reason=$reason connected=$wasConnected")
                     OlCallLogs.kick()
-                    if (olcall != null && callId == id) {
+                    if (olcall === oc) {
                         val normal = reason == "local-hangup" || reason.startsWith("bye")
-                        if (!normal) host?.emit(JSONObject().put("state", "failed").put("callId", id).toString())
+                        if (!normal) {
+                            host?.emit(JSONObject().put("state", "failed").put("callId", id).put("reason", reason).toString())
+                            if (active) { active = false; host?.nativeCallAudio(false) }
+                            CallService.stop(ctx)
+                        }
                         if (!answered) { answered = true; done(false, null, "network:olcall:$reason") }
                     }
                 },
-                onRemoteMuted = { m -> host?.emit(JSONObject().put("state", "remote-muted").put("callId", id).put("on", m).toString()) })
+                onRemoteMuted = { m -> if (current()) host?.emit(JSONObject().put("state", "remote-muted").put("callId", id).put("on", m).toString()) })
             olcall = oc
             oc.start()
+            val timeout = Runnable {
+                if (!current() || answered) return@Runnable
+                answered = true
+                CallDiskLog.mark("connect-timeout", "callId=$id")
+                done(false, null, "network:olcall:connect-timeout")
+                host?.emit(JSONObject().put("state", "failed").put("callId", id).put("reason", "connect-timeout").toString())
+                if (active) { active = false; host?.nativeCallAudio(false) }
+                CallService.stop(ctx)
+                oc.hangup("connect-timeout")
+                if (olcall === oc) { olcall = null; NativeCallVideo.endOlcall() }
+            }
+            connectTimeout = timeout
+            main.postDelayed(timeout, CONNECT_TIMEOUT_MS)
             if (wantVideo && !videoOn) { videoOn = true; host?.nativeCallVideo(true) }
         }
     }
@@ -161,7 +209,7 @@ object CallMediaCoordinator {
     // ?token= query that the server's /ws never accepted (server/ws.ts dispatch: no string `ev` → rejected; auth is
     // session:resume), so it never rang or answered anything. Push wake is PushWake; accept stays on the page.
 
-    /** Answer from IncomingCallActivity / Telecom — no /call/id?accept=1 WebView path. */
+    /** Begin Accept UX/deadline. IncomingCallActivity still drives the verified warm hook / cold Accept route. */
     @JvmStatic @JvmOverloads fun acceptIncoming(ctx: Context, callId: String, video: Boolean = false): Boolean {
         if (callId.isEmpty()) return false
         val action = if (video) OlCallPermissions.Action.START_OR_ACCEPT_VIDEO
@@ -172,10 +220,42 @@ object CallMediaCoordinator {
         }
         main.post {
             CallDiskLog.mark("accept-native", "callId=$callId")
-            host?.emit(JSONObject().put("type", "call:answering").put("callId", callId).toString())
             this.callId = callId
+            val generation = ++acceptGeneration
+            acceptTimeout?.let(main::removeCallbacks)
+            val timeout = Runnable {
+                if (generation != acceptGeneration || this.callId != callId) return@Runnable
+                CallDiskLog.mark("accept-timeout", "callId=$callId")
+                NativeCallScreen.onNativeMediaFailed(callId, "accept-timeout")
+                host?.emit(JSONObject().put("state", "failed").put("callId", callId).put("reason", "accept-timeout").toString())
+                MainActivity.dispatchNativeCall(JSONObject().put("type", "call:hangup").put("callId", callId).put("reason", "accept-timeout").toString())
+                appCtx?.let { CallService.stop(it) }
+                closeAll("accept-timeout")
+            }
+            acceptTimeout = timeout
+            main.postDelayed(timeout, ACCEPT_TIMEOUT_MS)
+            host?.emit(JSONObject().put("type", "call:answering").put("callId", callId).toString())
         }
         return true
+    }
+
+    /** Authoritative Go/Node lifecycle is the Accept acknowledgement; page metadata alone never completes it. */
+    @JvmStatic fun onServerLifecycle(l: com.donnydey.openlounge.olcall.OlCallLifecycle) = main.post {
+        if (callId != l.callId) return@post
+        when (l.state) {
+            com.donnydey.openlounge.olcall.OlCallLifecycle.State.Answering,
+            com.donnydey.openlounge.olcall.OlCallLifecycle.State.JoiningUrl,
+            com.donnydey.openlounge.olcall.OlCallLifecycle.State.Connecting,
+            com.donnydey.openlounge.olcall.OlCallLifecycle.State.InRoom -> {
+                acceptTimeout?.let(main::removeCallbacks)
+                acceptTimeout = null
+            }
+            com.donnydey.openlounge.olcall.OlCallLifecycle.State.Terminal -> {
+                acceptTimeout?.let(main::removeCallbacks)
+                acceptTimeout = null
+            }
+            else -> Unit
+        }
     }
 
     /** t6111u: every door opens with the camera on. Camera refused (mic held) = join with audio and the camera-off
@@ -200,8 +280,14 @@ object CallMediaCoordinator {
 
     /** [cause] names the path that ended the call (t5450), so an automatic end never reads like a tap. */
     @JvmStatic @JvmOverloads fun closeAll(cause: String = "app") = main.post {
+        connectionGeneration++
+        acceptGeneration++
+        acceptTimeout?.let(main::removeCallbacks); acceptTimeout = null
+        connectTimeout?.let(main::removeCallbacks); connectTimeout = null
+        val ending = callId
         olcall?.let { it.hangup(cause); olcall = null; NativeCallVideo.endOlcall() }
         callId = null; muted = false; speakerPick = null; mediaFlowingId = null; CallDiskLog.mark("close-all", "cause=$cause")
+        ending?.let(NativeCallScreen::onNativeMediaEnded)
         if (videoOn) { videoOn = false; host?.nativeCallVideo(false) }
         if (active) { active = false; host?.nativeCallAudio(false) }
     }

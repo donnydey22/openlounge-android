@@ -77,12 +77,17 @@ object PushWakePolicy {
     }
 
     /**
-     * Ring deadline on THIS phone's clock from server timestamps only: the server's ring window (expiresAt − sentAt,
-     * both server ms) counted from when the push arrived. A wrong phone clock can no longer drop or stretch a ring.
-     * Pushes without sentAt (older servers) fall back to the absolute expiresAt.
+     * The invitation's absolute server deadline. Delivery time and sentAt must never create a new ring window:
+     * a delayed FCM delivery is already part of the invitation's original lifetime. The arguments are retained for
+     * source compatibility with older callers and tests; only expiresAt is authoritative.
      */
-    @JvmStatic fun localDeadline(receivedAt: Long, expiresAt: Long, sentAt: Long): Long =
-        if (sentAt > 0 && expiresAt > 0) receivedAt + (expiresAt - sentAt) else expiresAt
+    @JvmStatic fun localDeadline(receivedAt: Long, expiresAt: Long, sentAt: Long): Long = expiresAt
+
+    /** Push/session identity: a successor invitation may reuse the durable room, but must not be deduped as its predecessor. */
+    @JvmStatic fun ringKey(data: Map<String, String>): String {
+        val invitation = data["invitationId"].orEmpty()
+        return if (invitation.matches(Regex("[A-Za-z0-9_-]{1,64}"))) invitation else data["callId"].orEmpty()
+    }
 
     /** Dedupe by call id: the first push for a call starts the wake; repeats (the ~5 s repush) are ignored. */
     class SeenCalls(private val keepMs: Long = 5 * 60_000L, private val max: Int = 32) {

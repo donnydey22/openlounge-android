@@ -85,6 +85,29 @@ class OlCallSession(
     private val main = Handler(Looper.getMainLooper())
     private val audio = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private var focus: AudioFocusRequest? = null
+    private var focusHeld = false
+    private var focusSuppressed = false
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        main.post {
+            if (state.phase == Phase.Ended) return@post
+            when (change) {
+                AudioManager.AUDIOFOCUS_LOSS -> {
+                    crumbs.event("audio", "focus-lost", "warning")
+                    if (::engine.isInitialized) engine.hangup("audio-focus-lost")
+                }
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                    focusSuppressed = true
+                    crumbs.event("audio", "focus-suppressed:$change", "warning")
+                    if (::engine.isInitialized) engine.setMuted(true)
+                }
+                AudioManager.AUDIOFOCUS_GAIN -> {
+                    focusSuppressed = false
+                    crumbs.event("audio", "focus-gained")
+                    if (::engine.isInitialized) engine.setMuted(state.muted)
+                }
+            }
+        }
+    }
     private var savedMode = AudioManager.MODE_NORMAL
     private var connectedAt = 0L
     private var remote: SurfaceViewRenderer? = null
@@ -199,7 +222,7 @@ class OlCallSession(
     }
 
     fun start() {
-        startAudio()
+        if (!startAudio()) { finish("audio-focus-denied"); return }
         val (url, token, crumbs) = engineArgs
         remoteCount = remote?.let { CountingSink("remote", it) }
         localCount = local?.let { CountingSink("local", it) }
@@ -216,7 +239,7 @@ class OlCallSession(
         push()
     }
 
-    fun setMuted(muted: Boolean) { engine.setMuted(muted); update { it.copy(muted = muted) } }
+    fun setMuted(muted: Boolean) { engine.setMuted(muted || focusSuppressed); update { it.copy(muted = muted) } }
 
     fun setCameraEnabled(on: Boolean) {
         engine.setVideoEnabled(on); update { it.copy(cameraOn = on, isVideoCall = it.isVideoCall || on) }
@@ -237,6 +260,13 @@ class OlCallSession(
     }
 
     fun hangup(cause: String = "app") = engine.hangup(cause)
+
+    /** Route ICE recovery through the existing bounded signaling-resume/media-reset owner. */
+    fun restartIce(): Boolean {
+        if (!::engine.isInitialized || (state.phase != Phase.InCall && state.phase != Phase.Reconnecting)) return false
+        engine.restartIce()
+        return true
+    }
 
     /** Main thread; once per call, only after media connected. */
     private fun markFlowing(source: String) {
@@ -376,25 +406,43 @@ class OlCallSession(
         }
     }
 
-    private fun startAudio() {
+    private fun startAudio(): Boolean {
         savedMode = audio.mode
         audio.mode = AudioManager.MODE_IN_COMMUNICATION
         // headset first, else video calls on the speaker and audio calls on the earpiece (OL behaviour)
         applyRoute()
         runCatching { audio.registerAudioDeviceCallback(deviceCallback, main) }
-        if (Build.VERSION.SDK_INT >= 26) {
+        val granted = if (Build.VERSION.SDK_INT >= 26) {
             val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
                 .setAudioAttributes(AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                .setOnAudioFocusChangeListener(focusListener)
                 .build()
-            audio.requestAudioFocus(req)
             focus = req
+            audio.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        } else {
+            @Suppress("DEPRECATION")
+            audio.requestAudioFocus(focusListener, AudioManager.STREAM_VOICE_CALL, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
         }
+        focusHeld = granted
+        if (!granted) {
+            crumbs.event("audio", "focus-denied", "error")
+            stopAudio()
+        }
+        return granted
     }
 
     private fun stopAudio() {
-        if (Build.VERSION.SDK_INT >= 26) focus?.let { audio.abandonAudioFocusRequest(it) }
+        if (focusHeld) {
+            if (Build.VERSION.SDK_INT >= 26) focus?.let { audio.abandonAudioFocusRequest(it) }
+            else {
+                @Suppress("DEPRECATION")
+                audio.abandonAudioFocus(focusListener)
+            }
+        }
+        focusHeld = false
+        focusSuppressed = false
         focus = null
         runCatching { audio.unregisterAudioDeviceCallback(deviceCallback) }
         runCatching {

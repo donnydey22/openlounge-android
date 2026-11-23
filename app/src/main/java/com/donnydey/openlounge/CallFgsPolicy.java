@@ -44,6 +44,11 @@ final class CallFgsPolicy {
         return !fgsUp || appVisible;
     }
 
+    /** Do not enable background camera capture unless the running FGS can actually gain its camera type. */
+    static boolean cameraEnableAllowed(int sdk, boolean fgsUp, boolean appVisible) {
+        return sdk < 30 || !fgsUp || appVisible;
+    }
+
     /** fallback after a failed startForeground: drop camera, then microphone, keep phoneCall; 0 = give up */
     static int fallback(int failedTypes) {
         if ((failedTypes & CAMERA) != 0) return failedTypes & ~CAMERA;

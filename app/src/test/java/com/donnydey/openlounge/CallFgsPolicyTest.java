@@ -24,4 +24,10 @@ public class CallFgsPolicyTest {
     @Test public void r_cameraOn() { assertEquals(CallFgsPolicy.PHONE_CALL | CallFgsPolicy.MICROPHONE | CallFgsPolicy.CAMERA, CallFgsPolicy.types(30, true, false, true)); }
     @Test public void q_noCameraType() { assertEquals(CallFgsPolicy.PHONE_CALL, CallFgsPolicy.types(29, true, true, true)); }
     @Test public void fallbackDropsCameraFirst() { assertEquals(CallFgsPolicy.PHONE_CALL | CallFgsPolicy.MICROPHONE, CallFgsPolicy.fallback(CallFgsPolicy.PHONE_CALL | CallFgsPolicy.MICROPHONE | CallFgsPolicy.CAMERA)); }
+    @Test public void backgroundCameraRequiresUsableFgsType() {
+        assertEquals(false, CallFgsPolicy.cameraEnableAllowed(34, true, false));
+        assertEquals(true, CallFgsPolicy.cameraEnableAllowed(34, true, true));
+        assertEquals(true, CallFgsPolicy.cameraEnableAllowed(34, false, false));
+        assertEquals(true, CallFgsPolicy.cameraEnableAllowed(29, true, false));
+    }
 }

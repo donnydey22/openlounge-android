@@ -26,6 +26,7 @@ class CallActivity : Activity() {
         const val PHASE_INCOMING = "incoming"
         const val PHASE_OUTGOING = "outgoing"
         const val PHASE_ACTIVE = "active"
+        const val PHASE_ANSWERING = "answering"
         const val PHASE_ENDED = "ended"
 
         @JvmStatic
@@ -165,18 +166,12 @@ class CallActivity : Activity() {
             when (m.optString("type")) {
                 "call:hangup" -> {
                     val id = callId ?: return false
-                    Thread {
-                        try {
-                            // Best-effort: decline token path covers unanswered; hangup via page if alive.
-                            CallApi.decline(applicationContext, id)
-                        } catch (_: Throwable) {}
-                        runOnUiThread {
-                            CallMediaCoordinator.closeAll()
-                            CallService.stop(this)
-                            CallNotifications.cancel(this, id)
-                            finish()
-                        }
-                    }.start()
+                    // The warm page received call:hangup in pageCall above. With no page, the existing olcall
+                    // engine's hangup frame is the valid standalone path; Decline is only for an unanswered ring.
+                    CallMediaCoordinator.closeAll("native-hangup")
+                    CallService.stop(this)
+                    CallNotifications.cancel(this, id)
+                    finish()
                     true
                 }
                 "call:mute" -> {

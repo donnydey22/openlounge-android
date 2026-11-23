@@ -41,6 +41,10 @@ public class CallService extends Service {
         return MainActivity.isVisible() || CallActivity.Companion.getResumed();
     }
 
+    static boolean cameraEnableAllowed() {
+        return CallFgsPolicy.cameraEnableAllowed(Build.VERSION.SDK_INT, up, appVisible());
+    }
+
     /**
      * The camera turned on / off (t6107u keep the camera alive). While the app is visible the running call FGS is
      * re-started with the camera type added / dropped; from the background nothing is re-started (cb23513), so a
@@ -150,8 +154,17 @@ public class CallService extends Service {
 
     @Override
     public void onTaskRemoved(Intent rootIntent) {
-        // app swiped away: the WebView (and the call) are gone
-        CallDiskLog.mark("task-removed", "stopSelf");
+        // Deliberate task-swipe ownership: terminate both signaling and media instead of abandoning a live engine
+        // after the WebView has gone. Normal backgrounding never reaches this callback and keeps the FGS call alive.
+        CallDiskLog.mark("task-removed", "hangup callId=" + lastId);
+        if (lastId != null && !lastId.isEmpty()) {
+            try {
+                MainActivity.dispatchNativeCall(new org.json.JSONObject().put("type", "call:hangup")
+                        .put("callId", lastId).put("reason", "task-removed").toString());
+            } catch (Exception ignored) {}
+            CallNotifications.cancel(this, lastId);
+        }
+        CallMediaCoordinator.closeAll("task-removed");
         stopSelf();
     }
 

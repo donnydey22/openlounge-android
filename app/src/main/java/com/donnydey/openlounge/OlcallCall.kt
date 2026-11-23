@@ -67,6 +67,8 @@ internal class OlcallCall(
     fun start() = session.start()
     fun setMuted(m: Boolean) = session.setMuted(m)
     fun setSpeaker(on: Boolean) = session.setSpeaker(on)
+    /** True only when the existing bounded native resume/reset owner accepted the recovery request. */
+    fun restartIce(): Boolean = !ended && session.restartIce()
     private var front = true
     fun camera(on: Boolean, facing: String) {
         session.setCameraEnabled(on)

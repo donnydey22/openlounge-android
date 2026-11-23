@@ -3,10 +3,15 @@ package com.donnydey.openlounge
 import org.json.JSONObject
 
 /**
- * Open Lounge Audio link join (t5993u): a link call never rings, so neither call:outgoing nor Accept starts
- * the call foreground service. The page's connect op carries link:true and the coordinator starts the
- * microphone foreground service at that tap, before Connecting. No Telecom on this path.
+ * Durable Open Lounge room entry. The page's connect op carries link:true. A ring may
+ * overlay the live room, but a direct link join has not necessarily run Accept, so the
+ * microphone foreground service still starts at that tap. No Telecom on this path.
  */
 internal object LinkJoinPolicy {
-    fun micFgsBeforeConnect(connectCmd: JSONObject): Boolean = connectCmd.optBoolean("link", false)
+    @JvmStatic fun micFgsBeforeConnect(connectCmd: JSONObject): Boolean = connectCmd.optBoolean("link", false)
+
+    /** Governing entry-points spec: every durable-room link opens camera ON and mic ON.
+     *  The separate drop-in audio feature has link:false and keeps its audio-only default. */
+    @JvmStatic fun videoOnAtEntry(connectCmd: JSONObject): Boolean =
+        micFgsBeforeConnect(connectCmd) || connectCmd.optBoolean("video", false)
 }

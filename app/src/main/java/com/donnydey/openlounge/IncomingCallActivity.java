@@ -154,14 +154,18 @@ public class IncomingCallActivity extends Activity {
         CallService.start(getApplicationContext(), id, getIntent().getStringExtra(CallNotifications.EXTRA_CALLER), false, true);
         // Linphone cut: native owns accept signaling — no /call/<id>?accept=1 WebView path.
         boolean nativeOk = CallMediaCoordinator.acceptIncoming(getApplicationContext(), id, video);
-        // Native-UI first cut: CallActivity owns in-app call chrome (no WebView call path).
+        // Connecting UI only. The server's Answering/Connecting/InRoom snapshots, followed by the native engine,
+        // advance the call; tapping Accept is not itself proof that Accept or media succeeded.
         startActivity(CallActivity.intent(this, id,
                 getIntent().getStringExtra(CallNotifications.EXTRA_CALLER),
                 getIntent().getStringExtra(CallNotifications.EXTRA_PHOTO),
                 video,
-                CallActivity.PHASE_ACTIVE));
+                CallActivity.PHASE_ANSWERING));
         Intent open = new Intent(this, MainActivity.class)
                 .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                // Warm pages execute __olAcceptCall(id); cold pages load this same authoritative Accept route.
+                // The previous custom extras were not consumed by MainActivity and could leave Accept unissued.
+                .putExtra(OpenLoungeMessagingService.EXTRA_OPEN_PATH, "/call/" + id + "?accept=1")
                 .putExtra("ol_native_accept_call_id", id)
                 .putExtra("ol_native_accept_ok", nativeOk);
         if (Build.VERSION.SDK_INT >= 26) {

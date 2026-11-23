@@ -60,6 +60,13 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="openlounge" android:host="auth" />
             </intent-filter>
+            <!-- Canonical persistent room links. OS verification still requires the deployed assetlinks.json. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="openlounge.app" android:pathPrefix="/call/" />
+            </intent-filter>
         </activity>
 
         <activity

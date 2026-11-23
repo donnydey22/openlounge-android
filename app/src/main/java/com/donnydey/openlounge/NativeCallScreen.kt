@@ -49,7 +49,17 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
             mediaUp.add(id)
             screens.toList().forEach { it.onMediaUp(id) }
         }
-        @JvmStatic fun onNativeMediaEnded(id: String) { mediaUp.remove(id); remoteCam.remove(id); remoteMic.remove(id) }
+        @JvmStatic fun onNativeMediaEnded(id: String) {
+            mediaUp.remove(id); remoteCam.remove(id); remoteMic.remove(id)
+            // Terminal snapshots remain briefly for the end card, then all per-call static metadata is pruned.
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                latest.remove(id); mediaUp.remove(id); remoteCam.remove(id); remoteMic.remove(id)
+            }, 60_000L)
+        }
+        @JvmStatic fun onNativeMediaFailed(id: String, reason: String) {
+            onNativeMediaEnded(id)
+            screens.toList().forEach { if (it.callId == id) it.showFailed(if (reason == "accept-timeout") "Accept timed out. Try again." else CallPresence.FAIL_MSG) }
+        }
         private val remoteMic = mutableSetOf<String>()
         /** Main thread. The other person's mic turned off / on (their tgcalls audio state): web's mute badge. */
         @JvmStatic fun onRemoteMuted(id: String, muted: Boolean) {
@@ -77,6 +87,7 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
             latest[l.callId] = l
             if (latest.size > 16) latest.keys.firstOrNull { it != l.callId }?.let { latest.remove(it) }
             CallDiskLog.mark("lifecycle", "${l.state.wire} seq=${l.seq}${l.reason?.let { " reason=" + it.wire } ?: ""}")
+            CallMediaCoordinator.onServerLifecycle(l)
             screens.toList().forEach { it.applyLifecycle(l) }
             NativeCallFlow.pageStateJson(l)?.let { MainActivity.dispatchNativeCall(it) } // seven states back to the page
         }
@@ -148,7 +159,7 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
     private lateinit var muteBadge: android.widget.ImageView
     private fun onCamUnavailable(id: String) { if (view != null && id == callId) { camOn = false; render() } }
     private fun onRemoteCam(id: String, on: Boolean) { if (view != null && id == callId) { remoteOn = on; render() } }
-    /** One path (t6093u): a call link (no ring). Alone with this phone's leg up reads "Waiting for <name>…". */
+    /** Durable-room entry: any ring is a separate invitation overlay. Alone with this leg up reads "Waiting for <name>…". */
     private var link = false
     /** The other person's camera is on (their video is the big tile); off = their avatar tile. */
     private var remoteOn = false

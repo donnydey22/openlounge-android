@@ -53,12 +53,23 @@ public class PushWakePolicyTest {
         assertNull(PushWakePolicy.onFrame("not json", ID));
     }
 
-    @Test public void staleCheckUsesServerTimeNotThePhoneClock() throws Exception {
-        // server: sent at 1000, ring window until 111000 (110 s). Phone clock is 1 h off: the window still holds.
+    @Test public void deliveryNeverExtendsAbsoluteServerExpiry() throws Exception {
         long phoneNow = 1000 + 3_600_000;
-        assertEquals(phoneNow + 110_000, PushWakePolicy.localDeadline(phoneNow, 111_000, 1000));
-        // no sentAt (old server): absolute expiresAt as before
+        assertEquals(111_000, PushWakePolicy.localDeadline(phoneNow, 111_000, 1000));
         assertEquals(111_000, PushWakePolicy.localDeadline(phoneNow, 111_000, 0));
+        assertTrue("a delayed delivery cannot create another 110-second ring", PushWakePolicy.localDeadline(110_000, 111_000, 1000) - 110_000 == 1_000);
+    }
+
+    @Test public void successorInvitationOnSameRoomHasANewRingKey() throws Exception {
+        java.util.Map<String, String> first = new java.util.HashMap<>();
+        first.put("callId", ID); first.put("invitationId", "invite-1");
+        java.util.Map<String, String> successor = new java.util.HashMap<>();
+        successor.put("callId", ID); successor.put("invitationId", "invite-2");
+        assertEquals("invite-1", PushWakePolicy.ringKey(first));
+        assertEquals("invite-2", PushWakePolicy.ringKey(successor));
+        assertNotEquals(PushWakePolicy.ringKey(first), PushWakePolicy.ringKey(successor));
+        first.put("invitationId", "bad invitation!");
+        assertEquals("old payloads safely dedupe by room", ID, PushWakePolicy.ringKey(first));
     }
 
     @Test public void dedupeByCallId() throws Exception {

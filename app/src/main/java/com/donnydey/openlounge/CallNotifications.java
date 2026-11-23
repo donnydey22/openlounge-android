@@ -73,16 +73,15 @@ final class CallNotifications {
         return onIncoming(ctx, d, System.currentTimeMillis());
     }
 
-    /** ol-call-wake: [receivedAt] = when the push arrived; the ring window comes from server timestamps only. */
+    /** [receivedAt] is used only for compatibility with old pushes that have no absolute expiry. */
     static boolean onIncoming(Context ctx, Map<String, String> d, long receivedAt) {
         String callId = d.get("callId");
         if (callId == null || !callId.matches(CallApi.CALL_ID_RE)) return false;
-        // Stale check on server time (cut: the phone-clock check `expiresAt <= now`): the server's window
-        // expiresAt − sentAt, counted from arrival. FCM's 30 s TTL bounds how late a ring push can arrive, and the
-        // push-woken socket asks the server before ringing (PushWake).
+        // A late delivery never earns another full ring window. New servers always supply expiresAt; the bounded
+        // fallback is only for the previous push payload and is still confirmed against authoritative call state.
         long expiresAt = PushWakePolicy.localDeadline(receivedAt, parseLong(d.get("expiresAt"), 0), parseLong(d.get("sentAt"), 0));
         if (expiresAt <= 0) expiresAt = receivedAt + 30_000;
-        if (expiresAt <= System.currentTimeMillis()) return false; // stale push: never ring for an old call
+        if (expiresAt <= System.currentTimeMillis()) return false; // stale push: never ring for an old invitation
         String name = d.get("callerName");
         if (name == null || name.trim().isEmpty()) name = ctx.getString(R.string.app_name);
         name = name.trim();

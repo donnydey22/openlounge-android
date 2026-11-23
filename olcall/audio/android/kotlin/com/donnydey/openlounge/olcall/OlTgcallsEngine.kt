@@ -12,6 +12,7 @@ import org.json.JSONObject
 import org.olwrtc.VideoSink
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -104,6 +105,9 @@ class OlTgcallsEngine(
     private var pathSettle: ScheduledFuture<*>? = null
     private var reconnectWatch: ScheduledFuture<*>? = null
     private var resetRetry: ScheduledFuture<*>? = null
+    private var joinAckWatch: ScheduledFuture<*>? = null
+    private var connectWatch: ScheduledFuture<*>? = null
+    private var awaitingResetFrame = false
     @Volatile private var lastNativeState: State? = null
     private var pathFrom: String? = null
 
@@ -118,30 +122,46 @@ class OlTgcallsEngine(
     /** The tgcalls version this phone joins with: the newest one both this build and the server speak. */
     val version: String = OlVersions.pick(nativeVersions().toList())
 
+    /** Late OkHttp/JNI callbacks after teardown are expected; executor rejection must not crash the process. */
+    private fun dispatch(block: () -> Unit) {
+        try { worker.execute(block) } catch (_: RejectedExecutionException) {}
+    }
+
     fun start(device: String, os: String) {
         crumbs.traceId = traceId
         joinDevice = device
         joinOs = os
         val req = Request.Builder().url(serverUrl).build()
+        joinAckWatch = scheduler.schedule({ dispatch {
+            if (!ended && handle == 0L && resumeKey == null) end("join-timeout")
+        } }, JOIN_ACK_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        connectWatch = scheduler.schedule({ dispatch {
+            if (!ended && states.state != OlCallStates.State.connected) end("connect-timeout")
+        } }, CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         ws = http.newWebSocket(req, object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) {
-                send(JSONObject().put("t", "join").put("token", joinToken).put("traceId", traceId)
+            override fun onOpen(webSocket: WebSocket, response: Response) = dispatch {
+                if (ended || webSocket !== ws) return@dispatch
+                val frame = JSONObject().put("t", "join").put("token", joinToken).put("traceId", traceId)
                     .put("surface", "tgcalls").put("platform", "android").put("device", device).put("os", os)
-                    .put("engine", ENGINE).put("version", version))
+                    .put("engine", ENGINE).put("version", version)
+                    .put("seq", wsSeq.incrementAndGet())
+                webSocket.send(frame.toString())
                 states.setState(OlCallStates.State.joining, "join-sent")
                 crumbs.event("ws", "open")
             }
-            override fun onMessage(webSocket: WebSocket, text: String) = worker.execute { onFrame(JSONObject(text)) }
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = worker.execute {
+            override fun onMessage(webSocket: WebSocket, text: String) = dispatch {
+                if (!ended && webSocket === ws) onFrame(JSONObject(text))
+            }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = dispatch {
                 // After our own end (local hangup / bye) the server drops the socket without a close frame, which
                 // OkHttp reports as EOFException: that is the teardown, not a call failure (1372bded, Nov 12).
-                if (ended) { crumbs.event("ws", "closed-after-end:${t.javaClass.simpleName}"); return@execute }
+                if (ended) { crumbs.event("ws", "closed-after-end:${t.javaClass.simpleName}"); return@dispatch }
+                if (webSocket !== ws) return@dispatch
                 crumbs.event("ws", "failure:${t.javaClass.simpleName}", "error")
                 onSocketLost(webSocket, "failure", t.javaClass.simpleName, null)
             }
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = worker.execute {
-                if (ended) return@execute
-                onSocketLost(webSocket, "closed", reason.take(60), code)
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = dispatch {
+                if (!ended && webSocket === ws) onSocketLost(webSocket, "closed", reason.take(60), code)
             }
         })
     }
@@ -150,7 +170,7 @@ class OlTgcallsEngine(
     @Volatile private var hangupCause: String? = null
 
     /** t5450: the far side's video has rendered nothing for a while: the server PLIs the other leg's sender. */
-    fun requestKeyframe(reason: String) = worker.execute {
+    fun requestKeyframe(reason: String) = dispatch {
         if (!ended) send(JSONObject().put("t", "keyframe").put("reason", reason))
     }
 
@@ -184,8 +204,8 @@ class OlTgcallsEngine(
 
     private fun onSocketLost(socket: WebSocket, how: String, why: String, code: Int?) {
         if (ended) return
-        // A stale socket from a handover or from starting a resume attempt.
-        if (resuming && socket !== resumeSocket && socket !== ws) return
+        // A delayed callback from a replaced socket is inert in every state, including after promotion.
+        if (socket !== resumeSocket && socket !== ws) return
         if (socket === resumeSocket) resumeSocket = null
         if (socket === ws) ws = null
         logWsLost(how, why, code)
@@ -223,7 +243,7 @@ class OlTgcallsEngine(
             return
         }
         resumeRetry?.cancel(false)
-        resumeRetry = scheduler.schedule({ worker.execute { resumeAttempt() } }, delay, TimeUnit.MILLISECONDS)
+        resumeRetry = scheduler.schedule({ dispatch { resumeAttempt() } }, delay, TimeUnit.MILLISECONDS)
     }
 
     private fun resumeAttempt() {
@@ -235,32 +255,32 @@ class OlTgcallsEngine(
         val req = Request.Builder().url(serverUrl).build()
         val sock = http.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                worker.execute {
+                dispatch {
+                    if (ended || webSocket !== resumeSocket) return@dispatch
                     frame.put("seq", wsSeq.incrementAndGet())
                     webSocket.send(frame.toString())
                 }
             }
-            override fun onMessage(webSocket: WebSocket, text: String) = worker.execute {
-                if (webSocket === resumeSocket || ws == null) {
-                    // First successful resumed frame takes over the socket.
-                    if (JSONObject(text).optString("t") == "resumed") {
-                        ws = webSocket
-                        resumeSocket = null
-                    }
-                    onFrame(JSONObject(text))
-                } else onFrame(JSONObject(text))
+            override fun onMessage(webSocket: WebSocket, text: String) = dispatch {
+                if (ended || (webSocket !== resumeSocket && webSocket !== ws)) return@dispatch
+                // Only the current resume candidate can take over the active socket.
+                if (webSocket === resumeSocket && JSONObject(text).optString("t") == "resumed") {
+                    ws = webSocket
+                    resumeSocket = null
+                }
+                onFrame(JSONObject(text))
             }
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = worker.execute {
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = dispatch {
                 onSocketLost(webSocket, "failure", t.javaClass.simpleName, null)
             }
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = worker.execute {
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = dispatch {
                 if (!ended) onSocketLost(webSocket, "closed", reason.take(60), code)
             }
         })
         resumeSocket = sock
         resumeWatch?.cancel(false)
         resumeWatch = scheduler.schedule({
-            worker.execute {
+            dispatch {
                 if (!ended && resuming && ws == null) {
                     sock.cancel()
                     resumeSocket = null
@@ -283,7 +303,7 @@ class OlTgcallsEngine(
     private fun armSilenceAfterResume() {
         silenceWatch?.cancel(false)
         silenceWatch = scheduler.schedule({
-            worker.execute {
+            dispatch {
                 val now = android.os.SystemClock.elapsedRealtime()
                 if (OlMediaReset.shouldResetOnSilence(resumedAtMs, flowing, states.state == OlCallStates.State.connected,
                         resetInFlight, ended, resetCount, lastResetAtMs, now)) {
@@ -300,11 +320,11 @@ class OlTgcallsEngine(
      * the flip settles we move signaling to the new default network (resume on a fresh socket) and restart the
      * engine there, while the old path still carries media.
      */
-    fun onNetworkPathChange(from: String, to: String) = worker.execute {
-        if (ended) return@execute
+    fun onNetworkPathChange(from: String, to: String) = dispatch {
+        if (ended) return@dispatch
         if (pathFrom == null) pathFrom = from
         pathSettle?.cancel(false)
-        pathSettle = scheduler.schedule({ worker.execute { settlePathChange(to) } },
+        pathSettle = scheduler.schedule({ dispatch { settlePathChange(to) } },
             OlMediaReset.PATH_SETTLE_MS, TimeUnit.MILLISECONDS)
     }
 
@@ -326,22 +346,41 @@ class OlTgcallsEngine(
         }
     }
 
-    fun markMediaFlowing() = worker.execute {
-        if (ended || flowing) return@execute
+    fun markMediaFlowing() = dispatch {
+        if (ended || flowing) return@dispatch
         flowing = true
         silenceWatch?.cancel(false)
         resumedAtMs = 0L
     }
 
+    /** Explicit user/network ICE recovery: use the same bounded owner as network handoff and server media-lost. */
+    fun restartIce() = dispatch {
+        if (ended || states.state != OlCallStates.State.connected) return@dispatch
+        needsMediaReset = true
+        if (resuming) return@dispatch
+        if (ws == null) {
+            if (resumeKey != null) beginResume() else end("ice-restart-unsupported")
+        } else beginMediaReset("ice-restart")
+    }
+
     private fun beginMediaReset(reason: String) {
-        if (ended || resetInFlight || ws == null || resuming) {
+        if (ended) return
+        if (resetInFlight || ws == null || resuming) {
             needsMediaReset = true
             return
         }
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (resetCount >= OlMediaReset.MAX_PER_CALL) { end("reset-exhausted"); return }
+        if (lastResetAtMs != 0L && now - lastResetAtMs < OlMediaReset.COOLDOWN_MS) {
+            needsMediaReset = true
+            scheduleResetRetry("cooldown:$reason")
+            return
+        }
         resetInFlight = true
+        awaitingResetFrame = true
         needsMediaReset = false
         resetCount++
-        lastResetAtMs = android.os.SystemClock.elapsedRealtime()
+        lastResetAtMs = now
         flowing = false
         resumedAtMs = 0L
         silenceWatch?.cancel(false)
@@ -351,11 +390,13 @@ class OlTgcallsEngine(
         send(JSONObject().put("t", "reset-leg"))
         resetAckWatch?.cancel(false)
         resetAckWatch = scheduler.schedule({
-            worker.execute {
+            dispatch {
                 if (resetInFlight && !ended) {
                     resetInFlight = false
+                    awaitingResetFrame = false
                     crumbs.event("tg", "media-reset:timeout", "error")
-                    if (handle == 0L) scheduleResetRetry("retry-timeout")
+                    if (handle != 0L) { nativeStop(handle); handle = 0L }
+                    scheduleResetRetry("retry-timeout")
                 }
             }
         }, 5_000, TimeUnit.MILLISECONDS)
@@ -363,20 +404,23 @@ class OlTgcallsEngine(
 
     private var resetRetries = 0
     private fun scheduleResetRetry(reason: String) {
-        if (ended || resetRetries >= 20) return
-        resetRetries++
+        if (ended) return
+        if (handle == 0L) {
+            if (resetRetries >= MAX_RESET_RETRIES) { end("reset-exhausted"); return }
+            resetRetries++
+        }
         resetRetry?.cancel(false)
-        resetRetry = scheduler.schedule({ worker.execute {
-            if (!ended && !resetInFlight && handle == 0L) beginMediaReset(reason)
+        resetRetry = scheduler.schedule({ dispatch {
+            if (!ended && !resetInFlight) beginMediaReset(reason)
         } }, 2_500, TimeUnit.MILLISECONDS)
     }
 
     /** tgcalls reported Reconnecting mid-call: if it is still there after RECONNECTING_RESET_MS, restart the engine. */
     private fun armReconnectWatch() {
         reconnectWatch?.cancel(false)
-        reconnectWatch = scheduler.schedule({ worker.execute {
+        reconnectWatch = scheduler.schedule({ dispatch {
             val now = android.os.SystemClock.elapsedRealtime()
-            if (ended || lastNativeState != State.Reconnecting) return@execute
+            if (ended || lastNativeState != State.Reconnecting) return@dispatch
             if (OlMediaReset.allowed(states.state == OlCallStates.State.connected, resetInFlight, ended, resetCount, lastResetAtMs, now)) {
                 beginMediaReset("tg-reconnecting")
             } else if (!ended && states.state == OlCallStates.State.connected) armReconnectWatch()
@@ -414,6 +458,8 @@ class OlTgcallsEngine(
         if (ended) return
         when (f.optString("t")) {
             "joined" -> {
+                if (resumeKey != null || handle != 0L) { crumbs.event("ws", "duplicate-joined", "warning"); return }
+                joinAckWatch?.cancel(false)
                 crumbs.callId = f.optString("callId"); crumbs.leg = f.optString("leg")
                 states.callId = crumbs.callId
                 resumeKey = f.optString("resume").ifEmpty { null }
@@ -425,6 +471,7 @@ class OlTgcallsEngine(
                 createNative(f, initial = true)
             }
             "resumed" -> {
+                if (!resuming) { crumbs.event("ws", "duplicate-resumed", "warning"); return }
                 resumeWatch?.cancel(false)
                 resuming = false
                 val gap = android.os.SystemClock.elapsedRealtime() - resumeStartedAtMs
@@ -435,7 +482,15 @@ class OlTgcallsEngine(
                 q.forEach { send(it) }
                 onSignalingResumed()
             }
-            "leg-reset" -> { resetRetry?.cancel(false); createNative(f, initial = false) }
+            "leg-reset" -> {
+                if (!resetInFlight || !awaitingResetFrame || f.optString("callId") != resumeCallId || f.optString("leg") != resumeLeg) {
+                    crumbs.event("ws", "stale-leg-reset", "warning"); return
+                }
+                awaitingResetFrame = false
+                resetRetry?.cancel(false)
+                f.optString("resume").takeIf { it.isNotEmpty() }?.let { resumeKey = it }
+                createNative(f, initial = false) // createNative explicitly stops any replaced handle first
+            }
             // Server: this leg's ICE failed (no packets); it keeps the call open for a reset-leg (60, Nov 15).
             "media-lost" -> {
                 crumbs.event("tg", "server-media-lost:" + f.optString("reason"), "warning")
@@ -457,8 +512,10 @@ class OlTgcallsEngine(
                     crumbs.event("tg", "media-reset:$e", "warning")
                     resetAckWatch?.cancel(false)
                     resetInFlight = false
-                    // The engine was already stopped for the reset: never sit with no engine. Retry shortly.
-                    if (e != "reset-unsupported" && handle == 0L) scheduleResetRetry("retry-$e")
+                    awaitingResetFrame = false
+                    // Successor-or-terminate: unsupported reset can never recreate the stopped engine.
+                    if (e == "reset-unsupported") end("reset-unsupported")
+                    else if (handle == 0L) scheduleResetRetry("retry-$e")
                 } else if (e == "unauthorized" && resuming) {
                     crumbs.event("ws", "resume:refused", "error")
                     resuming = false
@@ -471,31 +528,28 @@ class OlTgcallsEngine(
             }
             // Other party's leg state (server.go peer frame). Observed only: the server owns the lifecycle.
             "peer" -> crumbs.event("ws", "peer:" + f.optString("peer"))
-            // Web-surface frames (SDP answer, ICE, media state) and keepalive replies never go to a tgcalls
-            // leg; client->server frame types never come back. Receiving one is a protocol error, not a drop.
+            // Additive/irrelevant frames are safe to ignore. Required known frames above remain strict.
             "answer", "ice", "media", "pong", "join", "resume", "hangup", "keyframe", "reset-leg", "ping" ->
-                unknownFrame(f.optString("t"))
-            // No silent drop (t5937u): an unhandled frame type is a hard error that ends the call.
-            else -> unknownFrame(f.optString("t"))
+                ignoreFrame(f.optString("t"))
+            else -> ignoreFrame(f.optString("t"))
         }
     }
 
-    private fun unknownFrame(t: String) {
-        crumbs.event("ws", "unknown-frame:$t", "error")
-        runCatching { callLog?.event("server_error", OlCallLogTags.tag("unknown-frame:$t"), t.take(60)) }
-        end("unknown-frame")
+    private fun ignoreFrame(t: String) {
+        crumbs.event("ws", "ignored-frame:$t", "warning")
+        runCatching { callLog?.event("frame_ignored", OlCallLogTags.tag("ignored-frame:$t"), t.take(60)) }
     }
 
-    fun setMuted(muted: Boolean) = worker.execute { localMuted = muted; if (handle != 0L) nativeSetMuted(handle, muted) }
+    fun setMuted(muted: Boolean) = dispatch { localMuted = muted; if (handle != 0L) nativeSetMuted(handle, muted) }
 
     /** Camera on/off. The first "on" in an audio call adds a video channel (tgcalls renegotiates). */
-    fun setVideoEnabled(enabled: Boolean) = worker.execute { localVideoOn = enabled; if (handle != 0L) nativeSetVideoEnabled(handle, enabled, localVideoSink) }
+    fun setVideoEnabled(enabled: Boolean) = dispatch { localVideoOn = enabled; if (handle != 0L) nativeSetVideoEnabled(handle, enabled, localVideoSink) }
 
-    fun switchCamera(front: Boolean) = worker.execute { if (handle != 0L) nativeSwitchCamera(handle, front) }
+    fun switchCamera(front: Boolean) = dispatch { if (handle != 0L) nativeSwitchCamera(handle, front) }
 
     /** [cause]: which app path asked for the hangup (t5450: every automatic end gets its own reason). */
-    fun hangup(cause: String = "app") = worker.execute {
-        if (ended) return@execute
+    fun hangup(cause: String = "app") = dispatch {
+        if (ended) return@dispatch
         hangupCause = cause
         crumbs.event("call", "hangup-cause:$cause")
         send(JSONObject().put("t", "hangup"))
@@ -507,10 +561,12 @@ class OlTgcallsEngine(
         ended = true
         resuming = false
         resetInFlight = false
+        awaitingResetFrame = false
         resumeRetry?.cancel(false)
         resumeWatch?.cancel(false)
         silenceWatch?.cancel(false)
         resetAckWatch?.cancel(false)
+        joinAckWatch?.cancel(false); connectWatch?.cancel(false)
         pathSettle?.cancel(false); reconnectWatch?.cancel(false); resetRetry?.cancel(false)
         queuedWhileResuming.clear()
         // Normal ends (local hangup, far side's bye) are not failures; everything else before Established is.
@@ -518,12 +574,17 @@ class OlTgcallsEngine(
         if (states.state != OlCallStates.State.connected && !normal) states.fail(reason)
         if (handle != 0L) { nativeStop(handle); handle = 0L }
         ws?.close(1000, null); ws = null
+        resumeSocket?.cancel(); resumeSocket = null
+        scheduler.shutdownNow()
+        http.dispatcher.executorService.shutdown()
+        http.connectionPool.evictAll()
         crumbs.event("call", "ended:$reason")
         runCatching { callLog?.event("ended", if (normal) "normal" else if (states.state == OlCallStates.State.connected) OlCallLogTags.tag("after-connect:$reason") else null,
             reason, mapOf("connected" to (states.state == OlCallStates.State.connected), "blobsSent" to states.blobsSent, "blobsReceived" to states.blobsReceived,
                 "cause" to (hangupCause ?: reason))) }
         crumbs.flush()
         listener.onEnded(reason)
+        worker.shutdown()
     }
 
     // ---- called from JNI (tgcalls threads): enqueue only ----
@@ -532,40 +593,57 @@ class OlTgcallsEngine(
         states.blobSent()
         crumbs.blob("send", "tg.blob", "signaling", data)
         val b64 = Base64.encodeToString(data, Base64.NO_WRAP)
-        worker.execute { if (!ended) send(JSONObject().put("t", "blob").put("b64", b64)) }
+        dispatch { if (!ended) send(JSONObject().put("t", "blob").put("b64", b64)) }
     }
 
     @Suppress("unused")
     private fun onNativeState(state: Int) {
         val s = State.values().getOrElse(state) { State.Failed }
-        // nativeStop() in end() tears the transport down and tgcalls reports Reconnecting on the way out
-        // (72a8f1e3, Nov 12: "Reconnecting" at the same ms as ended:bye:leg-closed). The call is already over:
-        // keep it as a teardown note, never as a live state for the call log or the call screen.
+        // nativeStop() in end() tears the transport down and tgcalls reports Reconnecting on the way out.
         if (ended) { crumbs.event("tg.state", "after-end:${s.name}"); return }
-        if (resetInFlight && s == State.Failed) { crumbs.event("tg.state", "during-reset:${s.name}"); return }
-        if (s == State.Established) { states.setState(OlCallStates.State.connected, "tg-established")
-            if (connectedAtMs == 0L) connectedAtMs = android.os.SystemClock.elapsedRealtime()
-            resetInFlight = false }
-        lastNativeState = s
-        val midCall = states.state == OlCallStates.State.connected
-        if (s == State.Established) worker.execute { reconnectWatch?.cancel(false); resetRetries = 0 }
-        if (midCall && s == State.Reconnecting) worker.execute { if (!resetInFlight) armReconnectWatch() }
-        if (midCall && s == State.Failed) {
-            // Mid-call engine failure: restart it (new translator) instead of failing the call (60).
-            crumbs.event("tg.state", "Failed:restarting", "error")
-            worker.execute { if (!ended) { if (handle != 0L && !resetInFlight) beginMediaReset("tg-failed") else needsMediaReset = true } }
+        if (resetInFlight && s == State.Failed) {
+            crumbs.event("tg.state", "replacement-failed", "error")
+            dispatch {
+                if (ended || !resetInFlight) return@dispatch
+                resetAckWatch?.cancel(false)
+                resetInFlight = false
+                awaitingResetFrame = false
+                if (handle != 0L) { nativeStop(handle); handle = 0L }
+                scheduleResetRetry("replacement-failed")
+            }
             return
         }
-        if (s == State.Failed) states.fail("tg-failed")
+        if (s == State.Established) {
+            states.setState(OlCallStates.State.connected, "tg-established")
+            if (connectedAtMs == 0L) connectedAtMs = android.os.SystemClock.elapsedRealtime()
+            resetInFlight = false
+            awaitingResetFrame = false
+        }
+        lastNativeState = s
+        val midCall = states.state == OlCallStates.State.connected
+        if (s == State.Established) dispatch {
+            reconnectWatch?.cancel(false); connectWatch?.cancel(false); joinAckWatch?.cancel(false); resetRetries = 0
+        }
+        if (midCall && s == State.Reconnecting) dispatch { if (!resetInFlight) armReconnectWatch() }
+        if (midCall && s == State.Failed) {
+            // Mid-call engine failure: restart it (new translator) instead of failing the call.
+            crumbs.event("tg.state", "Failed:restarting", "error")
+            dispatch { if (!ended) { if (handle != 0L && !resetInFlight) beginMediaReset("tg-failed") else needsMediaReset = true } }
+            return
+        }
         crumbs.event("tg.state", s.name, if (s == State.Failed) "error" else "info")
-        worker.execute { listener.onState(s) }
+        if (s == State.Failed) {
+            dispatch { end("tg-failed") }
+            return
+        }
+        dispatch { listener.onState(s) }
     }
 
     @Suppress("unused")
     private fun onNativeRemoteMedia(audioState: Int, videoState: Int) {
         // tgcalls::AudioState { Muted, Active }; tgcalls::VideoState { Inactive, Paused, Active }
         val v = RemoteVideo.values().getOrElse(videoState) { RemoteVideo.Inactive }
-        worker.execute { listener.onRemoteMedia(audioState == 1, v) }
+        dispatch { listener.onRemoteMedia(audioState == 1, v) }
     }
 
     @Suppress("unused")
@@ -573,7 +651,7 @@ class OlTgcallsEngine(
         val ok = JSONObject(json).optInt("ok") == 1
         crumbs.event("adm", "open-report:" + json, if (ok) "info" else "error") // report holds codes/rates only
         if (!ok) runCatching { callLog?.event("audio_session", "audio_session_handoff_failure", "adm-open-report:" + json) }
-        worker.execute { listener.onAudioOpenReport(json) }
+        dispatch { listener.onAudioOpenReport(json) }
     }
 
     private external fun nativeCreate(
@@ -590,6 +668,9 @@ class OlTgcallsEngine(
 
     companion object {
         const val ENGINE = "libtgcalls-android/olcall"
+        const val JOIN_ACK_TIMEOUT_MS = 15_000L
+        const val CONNECT_TIMEOUT_MS = 45_000L
+        const val MAX_RESET_RETRIES = 3
 
         @JvmStatic private external fun nativeVersions(): Array<String>
 

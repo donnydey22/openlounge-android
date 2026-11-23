@@ -27,7 +27,8 @@ object PushWake {
 
     private val seen = PushWakePolicy.SeenCalls()
     private val sessions = ConcurrentHashMap<String, Session>()
-    /** calls whose ring this phone already ended (accept / decline / cancel), so a late token-ack DROP never cancels them */
+    private val latestRings = ConcurrentHashMap<String, String>()
+    /** Invitations whose ring this phone already ended (accept / decline / cancel). */
     private val released = ConcurrentHashMap<String, Long>()
     private val main = Handler(Looper.getMainLooper())
     private val client by lazy {
@@ -45,15 +46,21 @@ object PushWake {
         val receivedAt = System.currentTimeMillis()
         val callId = d["callId"] ?: return
         if (!callId.matches(Regex(CallApi.CALL_ID_RE))) return
-        if (!seen.first(callId, receivedAt)) { mark("wake-dup-push", "callId=$callId"); return }
-        mark("wake-push", "callId=$callId sentAt=${d["sentAt"] ?: "-"}")
-        PushWakeService.start(app, callId)
+        val expiresAt = CallNotifications.parseLong(d["expiresAt"], 0)
+        if (expiresAt > 0 && expiresAt <= receivedAt) { mark("wake-expired-push", "callId=$callId"); return }
+        val ringKey = PushWakePolicy.ringKey(d)
+        if (ringKey.isEmpty() || !seen.first(ringKey, receivedAt)) { mark("wake-dup-push", "callId=$callId"); return }
+        latestRings[callId] = ringKey
+        if (latestRings.size > 64) latestRings.keys.firstOrNull { it != callId }?.let(latestRings::remove)
+        mark("wake-push", "callId=$callId invitation=$ringKey sentAt=${d["sentAt"] ?: "-"}")
+        sessions.remove(callId)?.close("superseded")
         val token = CallApi.freshAccessToken(app)
-        val s = Session(app, callId, d, receivedAt)
+        val s = Session(app, callId, ringKey, d, receivedAt)
         sessions[callId] = s
+        PushWakeService.start(app, callId)
         if (token == null) {
             s.decide(PushWakePolicy.Verdict.NO_SOCKET, "no_session") // unchanged: ring now, no socket
-            tokenAck(app, callId, d["declineToken"], receivedAt)
+            tokenAck(app, callId, ringKey, d["declineToken"], receivedAt)
             return
         }
         val ws = CallApi.origin(app).replace(Regex("^http"), "ws") + "/ws"
@@ -73,25 +80,29 @@ object PushWake {
      * keeps working). The ring already started above; a server answer that the call is over / answered elsewhere
      * cancels it (same as a DROP on the socket path). Signaling only: never answers, declines or touches media.
      */
-    private fun tokenAck(ctx: Context, callId: String, ringToken: String?, receivedAt: Long) {
+    private fun tokenAck(ctx: Context, callId: String, ringKey: String, ringToken: String?, receivedAt: Long) {
         if (ringToken == null || !ringToken.matches(Regex(CallApi.DECLINE_TOKEN_RE))) { mark("wake-token-ack", "callId=$callId skipped=no_token"); return }
         val r = CallApi.ackWithRingToken(ctx, callId, ringToken, FALLBACK_MS.toInt())
         val v = PushWakePolicy.tokenAckVerdict(r.status, r.body, callId)
         mark("wake-token-ack", "callId=$callId status=${r.status} verdict=${v ?: "-"} ms=${System.currentTimeMillis() - receivedAt}")
-        // never cancel a ring this phone already acted on (accepted / declined meanwhile: release() ran)
-        if (v == PushWakePolicy.Verdict.DROP && !released.containsKey(callId)) CallNotifications.cancel(ctx, callId)
+        // Never cancel an invitation this phone already acted on, or a successor ring on the same durable room.
+        if (v == PushWakePolicy.Verdict.DROP && latestRings[callId] == ringKey && !released.containsKey(ringKey)) CallNotifications.cancel(ctx, callId)
     }
 
-    /** Ring ended here (accept / decline / call_cancel): stop any wake for this call; never ring it later. */
+    /** Ring ended here (accept / decline / call_cancel): stop any wake for this invitation; never ring it later. */
     @JvmStatic fun release(callId: String?) {
         if (callId == null) return
         val now = System.currentTimeMillis()
         released.entries.removeIf { now - it.value > 5 * 60_000L }
-        released[callId] = now
-        sessions[callId]?.let { it.dropped = true; it.close("released") }
+        latestRings[callId]?.let { released[it] = now }
+        sessions.remove(callId)?.let {
+            released[it.ringKey] = now
+            it.dropped = true
+            it.close("released")
+        }
     }
 
-    private class Session(val ctx: Context, val callId: String, val d: Map<String, String>, val receivedAt: Long) {
+    private class Session(val ctx: Context, val callId: String, val ringKey: String, val d: Map<String, String>, val receivedAt: Long) {
         val latch = CountDownLatch(1)
         @Volatile var dropped = false
         @Volatile private var rang = false
@@ -120,6 +131,7 @@ object PushWake {
         }
 
         @Synchronized fun decide(v: PushWakePolicy.Verdict, why: String) {
+            if (closed || sessions[callId] !== this) return
             mark("wake-verdict", "callId=$callId verdict=$v why=$why ms=${System.currentTimeMillis() - receivedAt}")
             when (v) {
                 PushWakePolicy.Verdict.RING -> { ring("confirmed"); close("confirmed") }
@@ -134,7 +146,7 @@ object PushWake {
         }
 
         @Synchronized fun ring(why: String) {
-            if (rang || dropped) return
+            if (rang || dropped || closed || sessions[callId] !== this) return
             rang = true
             val shown = CallNotifications.onIncoming(ctx, d, receivedAt)
             mark("wake-ring", "callId=$callId why=$why shown=$shown ms=${System.currentTimeMillis() - receivedAt}")
