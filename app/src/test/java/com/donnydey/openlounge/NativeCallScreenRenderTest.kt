@@ -454,6 +454,11 @@ class NativeCallScreenRenderTest {
         assertTrue("no photo: initials are the fallback", "KD" in texts(root))
     }
 
+    @Test fun nativeBannerSuppressesDuplicatePageIncomingUi() {
+        assertTrue(CallWebOverlay.HIDE_JS.contains("[data-testid=\"call-screen\"]{visibility:hidden"))
+        assertTrue(!CallWebOverlay.HIDE_JS.contains(":not([data-ui=\"incoming\"])"))
+    }
+
     @Test fun incomingBannerMatchesSpec() {
         val ctx = org.robolectric.RuntimeEnvironment.getApplication()
         val f = File(ctx.cacheDir, "avatar-placeholder.jpg"); f.outputStream().use { o -> javaClass.classLoader!!.getResourceAsStream("avatar-placeholder.jpg")!!.copyTo(o) }
