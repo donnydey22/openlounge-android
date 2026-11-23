@@ -99,6 +99,10 @@ final class CallNotifications {
         video = true;
         ensureChannels(ctx);
         Intent full = IncomingCallActivity.intent(ctx, callId, name, photo, video, expiresAt);
+        if (MainActivity.isVisible()) {
+            // A full-screen intent does not launch while the app is in front; show the same native overlay there.
+            try { ctx.startActivity(full); } catch (RuntimeException e) { Log.w(TAG, "incoming overlay failed: " + e.getClass().getSimpleName()); }
+        }
         PendingIntent fullPi = PendingIntent.getActivity(ctx, callId.hashCode(), full,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Intent accept = IncomingCallActivity.intent(ctx, callId, name, photo, video, expiresAt).setAction(IncomingCallActivity.ACTION_ACCEPT);

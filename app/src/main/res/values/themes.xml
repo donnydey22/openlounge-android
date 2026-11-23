@@ -25,4 +25,13 @@
         <item name="android:navigationBarColor">@color/launch_bg</item>
         <item name="android:windowAnimationStyle">@android:style/Animation.Activity</item>
     </style>
+
+    <!-- Wrap-height transparent incoming banner: the existing app canvas is not replaced or relaid out. -->
+    <style name="Theme.OpenLounge.IncomingCallBanner" parent="Theme.OpenLounge.IncomingCall">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">false</item>
+    </style>
 </resources>

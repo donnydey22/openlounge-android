@@ -81,9 +81,8 @@
             android:showWhenLocked="true"
             android:turnScreenOn="true"
             android:launchMode="singleTop"
-            android:taskAffinity="com.donnydey.openlounge.call"
             android:excludeFromRecents="true"
-            android:theme="@style/Theme.OpenLounge.IncomingCall" />
+            android:theme="@style/Theme.OpenLounge.IncomingCallBanner" />
         <activity
             android:name=".CallActivity"
             android:exported="false"

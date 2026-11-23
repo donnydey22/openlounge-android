@@ -454,24 +454,23 @@ class NativeCallScreenRenderTest {
         assertTrue("no photo: initials are the fallback", "KD" in texts(root))
     }
 
-    @Test fun incomingMatchesCallScreen() {
+    @Test fun incomingBannerMatchesSpec() {
         val ctx = org.robolectric.RuntimeEnvironment.getApplication()
         val f = File(ctx.cacheDir, "avatar-placeholder.jpg"); f.outputStream().use { o -> javaClass.classLoader!!.getResourceAsStream("avatar-placeholder.jpg")!!.copyTo(o) }
-        val intent = IncomingCallActivity.intent(ctx, "inc1", "Ada Lovelace", f.toURI().toString(), false, 0L).putExtra("presence", "online")
+        val intent = IncomingCallActivity.intent(ctx, "inc1", "Ada Lovelace", f.toURI().toString(), false, 0L)
         val act = Robolectric.buildActivity(IncomingCallActivity::class.java, intent).setup().get()
         val root = (act.findViewById<ViewGroup>(android.R.id.content)).getChildAt(0)
+        snap(root, "0-incoming")
         val t = texts(root)
-        assertTrue(t.toString(), t.containsAll(listOf("Ada Lovelace", "Decline", "Message", "Accept")))
-        val shot = snap(root, "0-incoming")
-        assertBlurred(shot, "incoming")
+        assertTrue(t.toString(), t.containsAll(listOf("Ada Lovelace", ctx.getString(R.string.call_incoming_audio), "✕", "✓")))
+        assertTrue("the slim banner has no full-screen Message action", !t.contains("Message"))
+        assertTrue("subtitle has the small camera/phone glyph", findDesc(root, "Incoming call type") != null)
         assertTrue("incoming avatar is the circle photo", circlePhoto(root))
-        assertTrue("online dot on the incoming avatar", findDesc(root, "online") != null)
-        val d = act.resources.displayMetrics.density
-        val rb = ringBoxOf(root)!!
-        val loc = IntArray(2); rb.getLocationInWindow(loc); val r0 = IntArray(2); root.getLocationInWindow(r0)
-        val block = Math.round(112 * d) + Math.round(12 * d) + (rb.parent as ViewGroup).let { c -> (1 until c.childCount).map { c.getChildAt(it) }.filter { it is TextView }.sumOf { it.height + (it.layoutParams as android.widget.LinearLayout.LayoutParams).topMargin } }
-        val bar = Math.round(56 * d); val reserve = Math.round(100 * d)
-        val expect = bar + (root.height - bar - reserve - block) / 2
-        assertTrue("incoming avatar top ${loc[1] - r0[1]} vs SwiftUI frame $expect", Math.abs(loc[1] - r0[1] - expect) <= 2)
+        val decline = findDesc(root, ctx.getString(R.string.call_decline))!!
+        val accept = findDesc(root, ctx.getString(R.string.call_accept))!!
+        assertTrue("both actions are round", decline.width == decline.height && accept.width == accept.height)
+        val dl = IntArray(2).also(decline::getLocationInWindow)
+        val al = IntArray(2).also(accept::getLocationInWindow)
+        assertTrue("red X is left of green check", dl[0] < al[0])
     }
 }

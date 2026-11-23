@@ -59,7 +59,7 @@ public class IncomingCallActivity extends Activity {
     }
 
     private String callId;
-    private final Runnable expire = this::finishQuietly;
+    private final Runnable expire = this::decline;
 
     static Intent intent(Context ctx, String callId, String name, String photo, boolean video, long expiresAt) {
         return new Intent(ctx, IncomingCallActivity.class)
@@ -88,6 +88,8 @@ public class IncomingCallActivity extends Activity {
         } else {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
         }
+        getWindow().setGravity(Gravity.TOP);
+        getWindow().setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT);
         handle(getIntent());
     }
 
@@ -102,7 +104,10 @@ public class IncomingCallActivity extends Activity {
         String id = i == null ? null : i.getStringExtra(CallNotifications.EXTRA_CALL_ID);
         if (id == null || !id.matches(CallApi.CALL_ID_RE)) { finish(); return; }
         long expiresAt = i.getLongExtra(CallNotifications.EXTRA_EXPIRES, 0);
-        if (expiresAt > 0 && expiresAt <= System.currentTimeMillis()) {
+        long latest = System.currentTimeMillis() + 30_000L;
+        if (expiresAt <= 0 || expiresAt > latest) expiresAt = latest;
+        i.putExtra(CallNotifications.EXTRA_EXPIRES, expiresAt);
+        if (expiresAt <= System.currentTimeMillis()) {
             CallNotifications.cancel(this, id);
             finish();
             return;
@@ -258,138 +263,121 @@ public class IncomingCallActivity extends Activity {
     private TextView initialView;
     private final java.util.ArrayList<View> blobs = new java.util.ArrayList<>();
 
+    /** Slim incoming overlay only. The activity window is transparent and wrap-height, so the existing canvas below
+     *  keeps its layout and remains visible. Accept / Decline continue through the existing call paths above. */
     private void buildUi(String name, boolean video, String photoUrl) {
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#0B1220"));
-        root.setClipChildren(false);
-        int vmax = Math.max(getResources().getDisplayMetrics().widthPixels, getResources().getDisplayMetrics().heightPixels);
-
-        // drifting colour blobs (peer slate + indigo #6366F1) + blurred photo + shade
-        FrameLayout bg = new FrameLayout(this);
-        blobs.clear();
-        blobs.add(blob(0xFF64748B, Gravity.TOP | Gravity.START, 0.18f, 0.14f, vmax));
-        blobs.add(blob(0xFF6366F1, Gravity.BOTTOM | Gravity.END, -0.16f, -0.12f, vmax));
-        for (View b : blobs) bg.addView(b);
-        ImageView backdrop = new ImageView(this);
-        this.backdrop = backdrop;
-        // iOS CallBackdrop parameters (1.15× zoom, σ 36, saturation 1.3, brightness −0.15), software pre-blur via CallBackdrop.
-        backdrop.setScaleType(ImageView.ScaleType.FIT_XY);
-        backdrop.setAlpha(0f);
-        bg.addView(backdrop, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        View shade = new View(this);
-        shade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0x40000000, 0x0D000000, 0x8C000000}));
-        bg.addView(shade, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        root.addView(bg, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        col.setGravity(Gravity.CENTER_HORIZONTAL);
-        col.setClipChildren(false);
-        // Same frame as the call screen / SwiftUI: 56dp top bar, centered block, 16dp row inset, 24dp bottom.
-        col.setPadding(0, dp(CallChrome.TOP_BAR), 0, dp(CallChrome.ROW_BOTTOM));
-        root.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        col.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1f));
-        // Edge-to-edge (target 36): keep the bar and the row inside the system bars, like SwiftUI's safe area.
-        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(col, (v, insets) -> {
-            androidx.core.graphics.Insets bars = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars() | androidx.core.view.WindowInsetsCompat.Type.displayCutout());
-            v.setPadding(0, dp(CallChrome.TOP_BAR) + bars.top, 0, dp(CallChrome.ROW_BOTTOM) + bars.bottom);
-            return insets;
-        });
-
-        FrameLayout ringBox = new FrameLayout(this);
-        ringBox.setClipChildren(false);
+        MAIN.removeCallbacks(presenceTick);
         rings.clear();
-        for (int i = 0; i < 3; i++) {
-            View rv = new View(this);
-            GradientDrawable ring = new GradientDrawable();
-            ring.setShape(GradientDrawable.OVAL);
-            ring.setStroke(dp(2), 0x59FFFFFF);
-            rv.setBackground(ring);
-            rv.setAlpha(0f);
-            rings.add(rv);
-            ringBox.addView(rv, new FrameLayout.LayoutParams(dp(112), dp(112)));
-        }
-        FrameLayout avatar = new FrameLayout(this);
-        GradientDrawable circle = new GradientDrawable();
-        circle.setShape(GradientDrawable.OVAL);
-        circle.setColor(Color.parseColor("#64748B"));
-        avatar.setBackground(circle);
-        CallAvatar.applyOutline(avatar, dp(56));
-        TextView initial = new TextView(this);
-        initialView = initial;
-        initial.setText(initials(name));
-        initial.setTextColor(Color.WHITE);
-        initial.setTextSize(TypedValue.COMPLEX_UNIT_SP, 30);
-        initial.setGravity(Gravity.CENTER);
-        avatar.addView(initial, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        ImageView photo = new ImageView(this);
-        photoView = photo;
-        photo.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        avatar.addView(photo, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        ringBox.addView(avatar, new FrameLayout.LayoutParams(dp(112), dp(112)));
-        presenceDot = new View(this);
-        android.graphics.drawable.GradientDrawable dot = new android.graphics.drawable.GradientDrawable();
-        dot.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-        dot.setColor(CallPresence.COLOR_ONLINE);
-        dot.setStroke(dp(3), CallPresence.RING);
-        presenceDot.setBackground(dot);
-        presenceDot.setVisibility(View.GONE);
-        FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.END | Gravity.BOTTOM);
-        dlp.rightMargin = dp(4);
-        dlp.bottomMargin = dp(4);
-        ringBox.addView(presenceDot, dlp);
-        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(dp(112), dp(112));
-        rlp.bottomMargin = dp(12);
-        col.addView(ringBox, rlp);
+        blobs.clear();
+        presenceDot = null;
+        acceptDisc = null;
+        haloA = null;
+        haloB = null;
+        replies = null;
 
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.TRANSPARENT);
+        int status = getResources().getDimensionPixelSize(getResources().getIdentifier("status_bar_height", "dimen", "android"));
+        root.setPadding(0, status, 0, 0);
+
+        LinearLayout pill = new LinearLayout(this);
+        pill.setOrientation(LinearLayout.HORIZONTAL);
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setPadding(dp(12), dp(12), dp(12), dp(12));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xB81C1C1E);
+        bg.setCornerRadius(dp(18));
+        pill.setBackground(bg);
+        pill.setElevation(dp(8));
+
+        FrameLayout avatar = new FrameLayout(this);
+        initialView = new TextView(this);
+        initialView.setText(initials(name));
+        initialView.setTextColor(Color.WHITE);
+        initialView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        initialView.setTypeface(CallChrome.semibold());
+        initialView.setGravity(Gravity.CENTER);
+        GradientDrawable initialBg = new GradientDrawable();
+        initialBg.setShape(GradientDrawable.OVAL);
+        initialBg.setColor(0xFF4B5563);
+        initialView.setBackground(initialBg);
+        avatar.addView(initialView, new FrameLayout.LayoutParams(dp(48), dp(48)));
+        photoView = new ImageView(this);
+        CallAvatar.applyOutline(photoView, dp(24));
+        avatar.addView(photoView, new FrameLayout.LayoutParams(dp(48), dp(48)));
+        backdrop = null;
+        LinearLayout.LayoutParams avp = new LinearLayout.LayoutParams(dp(48), dp(48));
+        avp.setMarginEnd(dp(10));
+        pill.addView(avatar, avp);
+
+        LinearLayout labels = new LinearLayout(this);
+        labels.setOrientation(LinearLayout.VERTICAL);
         TextView title = new TextView(this);
         title.setText(name);
         title.setTextColor(Color.WHITE);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         title.setTypeface(CallChrome.semibold());
-        title.setLetterSpacing(-0.01f);
-        title.setGravity(Gravity.CENTER);
-        title.setMaxLines(2);
+        title.setSingleLine(true);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         title.setIncludeFontPadding(false);
-        title.setPadding(dp(24), 0, dp(24), 0);
-        LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        col.addView(title, tl);
-
+        labels.addView(title, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout subRow = new LinearLayout(this);
+        subRow.setOrientation(LinearLayout.HORIZONTAL);
+        subRow.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView subIcon = new ImageView(this);
+        subIcon.setImageResource(video ? R.drawable.ol_call_video : R.drawable.ol_call_phone);
+        subIcon.setColorFilter(0xA6FFFFFF);
+        subIcon.setContentDescription("Incoming call type");
+        subRow.addView(subIcon, new LinearLayout.LayoutParams(dp(13), dp(13)));
         TextView sub = new TextView(this);
-        sub.setText(getString(R.string.call_incoming_video)); // one ringing door (t6093u)
-        sub.setTextColor(0xCCFFFFFF);
-        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        sub.setText(video ? R.string.call_incoming_video : R.string.call_incoming_audio);
+        sub.setTextColor(0xA6FFFFFF);
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        sub.setSingleLine(true);
         sub.setIncludeFontPadding(false);
-        LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        sl.topMargin = dp(16);
-        col.addView(sub, sl);
+        LinearLayout.LayoutParams sip = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sip.setMarginStart(dp(5));
+        subRow.addView(sub, sip);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = dp(4);
+        labels.addView(subRow, slp);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        llp.setMarginEnd(dp(8));
+        pill.addView(labels, llp);
 
-        View spacer = new View(this);
-        col.addView(spacer, new LinearLayout.LayoutParams(1, 0, 1f));
+        // FaceTime order is deliberate: red X on the left, green checkmark on the right.
+        pill.addView(bannerAction("✕", getString(R.string.call_decline), 0xFFEF4444, v -> decline()),
+                new LinearLayout.LayoutParams(dp(40), dp(40)));
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(dp(40), dp(40));
+        alp.setMarginStart(dp(10));
+        pill.addView(bannerAction("✓", getString(R.string.call_accept), 0xFF22C55E, v -> accept()), alp);
 
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        row.setClipChildren(false);
-        row.setPadding(dp(CallChrome.ROW_PAD), 0, dp(CallChrome.ROW_PAD), 0);
-        row.addView(roundAction(getString(R.string.call_decline), 0xFFEF4444, R.drawable.ol_call_end, v -> decline()), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        row.addView(roundAction(getString(R.string.call_message), 0x26FFFFFF, R.drawable.ol_call_message, v -> showReplies(true)), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        row.addView(acceptButton(video), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        col.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        replies = buildReplies();
-        replies.setVisibility(View.GONE);
-        root.addView(replies, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        setContentView(root);
-        loadPhoto(photoUrl, photo, backdrop);
-        // Robolectric's fingerprint is "robolectric"; skip looping animators so unit snapshots can finish.
+        FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(72));
+        plp.setMargins(dp(12), dp(8), dp(12), 0);
+        root.addView(pill, plp);
+        setContentView(root, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        loadPhoto(photoUrl, photoView, null);
         if (runCallAnimations()) {
-            for (int i = 0; i < rings.size(); i++) pulseRing(rings.get(i), i * 800L);
-            pulseAccept();
+            pill.setTranslationY(-dp(88));
+            pill.animate().translationY(0).setDuration(180).start();
         }
-        applyPresence(CallPresence.of(getIntent() != null ? getIntent().getStringExtra("presence") : null));
-        if (runCallAnimations()) startPresencePeek();
+    }
+
+    private View bannerAction(String glyph, String label, int color, View.OnClickListener onClick) {
+        TextView b = new TextView(this);
+        b.setText(glyph);
+        b.setTextColor(Color.WHITE);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        b.setGravity(Gravity.CENTER);
+        b.setIncludeFontPadding(false);
+        b.setContentDescription(label);
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.OVAL);
+        g.setColor(color);
+        b.setBackground(g);
+        b.setOnClickListener(onClick);
+        return b;
     }
 
     private View blob(int color, int gravity, float dx, float dy, int vmax) {
