@@ -58,6 +58,7 @@ class CallActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CallChrome.callOverlayVisible = true
         if (Build.VERSION.SDK_INT >= 27) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
@@ -123,11 +124,13 @@ class CallActivity : Activity() {
     override fun onResume() {
         super.onResume()
         resumed = true
+        CallChrome.callOverlayVisible = true
         OlCallPermissionPrompt.attach(this)
     }
 
     override fun onPause() {
         resumed = false
+        CallChrome.callOverlayVisible = false
         OlCallPermissionPrompt.detach(this)
         super.onPause()
     }

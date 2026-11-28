@@ -24,6 +24,7 @@ public final class SessionBridge {
     public interface Host {
         String pushToken();
         void share(String text, String url);
+        void copy(String text);
         void requestContacts();
         String contactsPermission();
         void openAppSettings();
@@ -44,6 +45,8 @@ public final class SessionBridge {
         void openBrowser(String url);
         /** 0.3.1: page → native call messages {type:"call:*"} (NATIVE_SPEC.md §5). */
         void callMessage(String json);
+        /** DM video entry: true only when the device currently has an Internet-capable network. */
+        boolean callEntryOnline();
         /** 0.3.16: answer a page nativeMedia(cmd) promise (resultJson is a JSON literal) */
         void nativeMediaResolve(String reqId, boolean ok, String resultJson, String error);
     }
@@ -54,6 +57,7 @@ public final class SessionBridge {
     private static final Host NOOP = new Host() {
         public String pushToken() { return ""; }
         public void share(String t, String u) {}
+        public void copy(String text) {}
         public void requestContacts() {}
         public String contactsPermission() { return "denied"; }
         public void openAppSettings() {}
@@ -70,6 +74,7 @@ public final class SessionBridge {
         public void haptics(String type) {}
         public void openBrowser(String url) {}
         public void callMessage(String json) {}
+        public boolean callEntryOnline() { return true; }
         public void nativeMediaResolve(String id, boolean ok, String r, String e) {}
     };
 
@@ -129,6 +134,11 @@ public final class SessionBridge {
     }
 
     @JavascriptInterface
+    public void copy(String text) {
+        if (trusted()) host.copy(text == null ? "" : text);
+    }
+
+    @JavascriptInterface
     public void requestContacts() { if (trusted()) host.requestContacts(); }
 
     @JavascriptInterface
@@ -175,6 +185,12 @@ public final class SessionBridge {
     public void postMessage(String json) {
         if (!trusted() || json == null || json.length() > 4096) return;
         host.callMessage(json);
+    }
+
+    /** Called synchronously by the page's bounded get-or-create/ring entry. No signaling occurs in this bridge. */
+    @JavascriptInterface
+    public boolean callEntryOnline() {
+        return trusted() && host.callEntryOnline();
     }
 
     // ---- 0.3.16: native call media (CallMediaCoordinator.kt). The page talks to it through window.OpenLoungeNativeMedia

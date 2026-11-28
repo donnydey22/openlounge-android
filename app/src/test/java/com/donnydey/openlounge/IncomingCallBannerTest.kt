@@ -43,12 +43,12 @@ class IncomingCallBannerTest {
         CallApi.setDebugOrigin(ctx, null)
     }
 
-    private fun ring(id: String, expiresAt: Long = System.currentTimeMillis() + 30_000): IncomingCallActivity {
-        CallNotifications.show(ctx, id, "Ada Lovelace", "", true, expiresAt)
+    private fun ring(id: String, expiresAt: Long = System.currentTimeMillis() + 30_000, invitationId: String? = null): IncomingCallActivity {
+        CallNotifications.show(ctx, id, "Ada Lovelace", "", true, expiresAt, invitationId)
         assertNotNull(ringNotification(id))
         return Robolectric.buildActivity(
             IncomingCallActivity::class.java,
-            IncomingCallActivity.intent(ctx, id, "Ada Lovelace", "", true, expiresAt)
+            IncomingCallActivity.intent(ctx, id, "Ada Lovelace", "", true, expiresAt, invitationId)
         ).setup().get()
     }
 
@@ -90,6 +90,33 @@ class IncomingCallBannerTest {
         assertEquals("/api/calls/$id/decline", declinePath)
         assertNull("Decline stops the marimba notification", ringNotification(id))
         assertTrue("banner dismissed", act.isFinishing)
+    }
+
+    @Test fun headerVideoIconIncomingRingsAndShowsBaoTimeBanner() {
+        val id = "pair_room_header_video"
+        val expiresAt = System.currentTimeMillis() + 30_000
+        val delivered = CallNotifications.onIncoming(ctx, mapOf(
+            "type" to "call_incoming",
+            "callId" to id,
+            "callerId" to "caller_a",
+            "callerName" to "Ada Lovelace",
+            "callerPhoto" to "",
+            "video" to "1",
+            "expiresAt" to expiresAt.toString(),
+            "invitationId" to "invitation_header_video"
+        ))
+        assertTrue("header video-icon invitation reaches the native ring", delivered)
+        val notification = ringNotification(id)
+        assertNotNull("BaoTime incoming notification", notification)
+        assertNotNull("BaoTime full-screen banner", notification.fullScreenIntent)
+        val act = Robolectric.buildActivity(
+            IncomingCallActivity::class.java,
+            IncomingCallActivity.intent(ctx, id, "Ada Lovelace", "", true, expiresAt, "invitation_header_video")
+        ).setup().get()
+        val root = act.findViewById<ViewGroup>(android.R.id.content)
+        assertNotNull("red X Decline", button(root, ctx.getString(R.string.call_decline)))
+        assertNotNull("green check Accept", button(root, ctx.getString(R.string.call_accept)))
+        assertTrue("incoming banner remains visible while ringing", !act.isFinishing)
     }
 
     @Test fun acceptJoinsSamePreSeededLinkId() {
@@ -134,5 +161,26 @@ class IncomingCallBannerTest {
         shadowOf(android.os.Looper.getMainLooper()).idle()
         assertNull(ringNotification(id))
         assertTrue(act.isFinishing)
+    }
+
+    @Test fun dismissWithDifferentInvitationIdKeepsBanner() {
+        val id = "pair_room_generation"
+        val act = ring(id, invitationId = "invitation_new")
+        CallNotifications.cancel(ctx, id, "invitation_previous")
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertNotNull(ringNotification(id))
+        assertTrue(!act.isFinishing)
+        CallNotifications.cancel(ctx, id, "invitation_new")
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertNull(ringNotification(id))
+        assertTrue(act.isFinishing)
+    }
+
+    @Test fun bannerAndFullScreenPermissionOutcomesReachDiskLog() {
+        CallDiskLog.init(ctx)
+        ring("pair_room_logging", invitationId = "invitation_log")
+        val events = CallDiskLog.tailJson(500)
+        assertTrue(events.contains("banner_shown"))
+        assertTrue(events.contains("fsi_permission:granted") || events.contains("fsi_permission:denied"))
     }
 }

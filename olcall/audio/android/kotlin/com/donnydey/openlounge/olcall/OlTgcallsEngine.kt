@@ -59,6 +59,10 @@ class OlTgcallsEngine(
         fun onRemoteMedia(audioActive: Boolean, video: RemoteVideo)
         fun onStats(json: JSONObject)
         fun onEnded(reason: String)
+        /** A link leg closed before its media transport came up; the page owns fresh-credential retry. */
+        fun onEarlyClose(reason: String) {}
+        /** Relay peer presence, independent of the server-owned room lifecycle. */
+        fun onPeer(present: Boolean) {}
         /** Server-owned lifecycle (call:state). Observe only: never derive or write call state from it. */
         fun onLifecycle(lifecycle: OlCallLifecycle) {}
     }
@@ -214,6 +218,7 @@ class OlTgcallsEngine(
             if (!resuming) beginResume()
             else scheduleResumeAttempt()
         } else if (!resuming) {
+            if (!connected) listener.onEarlyClose(if (how == "closed") "ws-closed-before-media" else "ws-failure-before-media")
             end(if (how == "closed") "ws-closed:${code ?: 0}" else "ws-failure")
         }
     }
@@ -527,7 +532,11 @@ class OlTgcallsEngine(
                 }
             }
             // Other party's leg state (server.go peer frame). Observed only: the server owns the lifecycle.
-            "peer" -> crumbs.event("ws", "peer:" + f.optString("peer"))
+            "peer" -> {
+                val peer = f.optString("peer")
+                crumbs.event("ws", "peer:$peer")
+                listener.onPeer(peer == "connected")
+            }
             // Additive/irrelevant frames are safe to ignore. Required known frames above remain strict.
             "answer", "ice", "media", "pong", "join", "resume", "hangup", "keyframe", "reset-leg", "ping" ->
                 ignoreFrame(f.optString("t"))

@@ -67,12 +67,23 @@ object NativeCallFlow {
      * [waitingLink]: a call link whose own leg is up while the server still says connecting (the other person has not
      * joined yet): "Waiting for <first name>…", the same words as the web page and iOS (t6093u).
      */
-    @JvmStatic @JvmOverloads fun statusText(s: Screen?, reason: Reason? = null, waitingLink: Boolean = false, peer: String = ""): String = when {
-        waitingLink && (s == Screen.CONNECTING || s == Screen.JOINING || s == Screen.ANSWERING) -> waitingFor(peer)
+    @JvmStatic @JvmOverloads fun statusText(
+        s: Screen?,
+        reason: Reason? = null,
+        waitingLink: Boolean = false,
+        peer: String = "",
+        peerPresent: Boolean = false,
+        peerLeft: Boolean = false,
+        remoteFrame: Boolean = false,
+    ): String = when {
+        waitingLink && !peerPresent && peerLeft -> "${firstName(peer)} left"
+        waitingLink && !peerPresent -> waitingFor(peer)
+        waitingLink && !remoteFrame && (s == Screen.CONNECTING || s == Screen.JOINING || s == Screen.ANSWERING || s == Screen.ACTIVE) -> "Connecting video…"
         else -> statusFor(s, reason)
     }
 
-    @JvmStatic fun waitingFor(peer: String): String = "Waiting for ${peer.trim().split(" ").firstOrNull()?.ifEmpty { null } ?: "them"}…"
+    private fun firstName(peer: String): String = peer.trim().split(" ").firstOrNull()?.ifEmpty { null } ?: "them"
+    @JvmStatic fun waitingFor(peer: String): String = "Waiting for ${firstName(peer)}…"
 
     private fun statusFor(s: Screen?, reason: Reason?): String = when (s) {
         Screen.RINGING -> "Ringing…"

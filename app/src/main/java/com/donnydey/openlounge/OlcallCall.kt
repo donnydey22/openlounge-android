@@ -31,8 +31,14 @@ internal class OlcallCall(
     private val onLifecycle: (OlCallLifecycle) -> Unit = {},
     /** the other person's mic is off (their tgcalls audio state), web mute badge parity (t6106u) */
     private val onRemoteMuted: (Boolean) -> Unit = {},
+    private val onEarlyClose: (String) -> Unit = {},
+    private val onPeer: (present: Boolean, left: Boolean) -> Unit = { _, _ -> },
+    private val onRemoteFrame: () -> Unit = {},
 ) {
     private var remoteMuted = false
+    private var earlyClose: String? = null
+    private var peerState: Pair<Boolean, Boolean>? = null
+    private var remoteFrame = false
     private val main = Handler(Looper.getMainLooper())
     private var connected = false
     private var ended = false
@@ -52,6 +58,10 @@ internal class OlcallCall(
             // both edges (t6093u): the call screens show the avatar tile while the other camera is off
             if (s.remoteVideoOn != remoteVideo) { remoteVideo = s.remoteVideoOn; onRemoteVideo(s.remoteVideoOn) }
             if (s.remoteMuted != remoteMuted) { remoteMuted = s.remoteMuted; onRemoteMuted(s.remoteMuted) }
+            s.earlyClose?.takeIf { it != earlyClose }?.let { earlyClose = it; onEarlyClose(it) }
+            val nextPeer = s.peerPresent to s.peerLeft
+            if (nextPeer != peerState) { peerState = nextPeer; onPeer(s.peerPresent, s.peerLeft) }
+            if (s.remoteFrame && !remoteFrame) { remoteFrame = true; onRemoteFrame() }
             s.lifecycle?.let { l -> if (OlCallLifecycle.newer(lifecycle, l)) { lifecycle = l; onLifecycle(l) } }
             if (s.audioRoute != route) { route = s.audioRoute; onRoute(s.audioRoute, s.speakerOn) }
             if (s.phase == OlCallSession.Phase.Ended) { ended = true; onEnded(s.endReason ?: "ended", connected) }

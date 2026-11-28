@@ -59,23 +59,35 @@ public class IncomingCallActivity extends Activity {
     }
 
     private String callId;
+    private String invitationId;
     private final Runnable expire = this::decline;
 
     static Intent intent(Context ctx, String callId, String name, String photo, boolean video, long expiresAt) {
+        return intent(ctx, callId, name, photo, video, expiresAt, null);
+    }
+
+    static Intent intent(Context ctx, String callId, String name, String photo, boolean video, long expiresAt, String invitationId) {
         return new Intent(ctx, IncomingCallActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_USER_ACTION | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
                 .putExtra(CallNotifications.EXTRA_CALL_ID, callId)
                 .putExtra(CallNotifications.EXTRA_CALLER, name)
                 .putExtra(CallNotifications.EXTRA_PHOTO, photo)
                 .putExtra(CallNotifications.EXTRA_VIDEO, video)
-                .putExtra(CallNotifications.EXTRA_EXPIRES, expiresAt);
+                .putExtra(CallNotifications.EXTRA_EXPIRES, expiresAt)
+                .putExtra(CallNotifications.EXTRA_INVITATION_ID, invitationId);
     }
 
-    /** call_cancel / answered elsewhere: close the ring screen for that call if it's up. */
+    /** Explicit local actions may dismiss every ring for this room. */
     static void dismiss(String callId) {
+        dismiss(callId, null);
+    }
+
+    /** A terminal invitation must not dismiss a successor ring for the same durable room. */
+    static void dismiss(String callId, String invitationId) {
         MAIN.post(() -> {
             IncomingCallActivity a = current.get();
-            if (a != null && !a.isFinishing() && (callId == null || callId.equals(a.callId))) a.finishQuietly();
+            if (a != null && !a.isFinishing() && (callId == null || callId.equals(a.callId))
+                    && (invitationId == null || invitationId.isEmpty() || invitationId.equals(a.invitationId))) a.finishQuietly();
         });
     }
 
@@ -113,7 +125,10 @@ public class IncomingCallActivity extends Activity {
             return;
         }
         callId = id;
+        invitationId = i.getStringExtra(CallNotifications.EXTRA_INVITATION_ID);
         current = new WeakReference<>(this);
+        CallChrome.setIncomingOverlayVisible(true);
+        CallDiskLog.mark("banner_shown", "callId=" + id + " invitationId=" + (invitationId == null ? "" : invitationId));
         String name = i.getStringExtra(CallNotifications.EXTRA_CALLER);
         boolean video = i.getBooleanExtra(CallNotifications.EXTRA_VIDEO, true);
         if (ACTION_ACCEPT.equals(i.getAction())) {
@@ -215,11 +230,13 @@ public class IncomingCallActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        CallChrome.setIncomingOverlayVisible(true);
         OlCallPermissionPrompt.attach(this);
     }
 
     @Override
     protected void onPause() {
+        CallChrome.setIncomingOverlayVisible(false);
         OlCallPermissionPrompt.detach(this);
         super.onPause();
     }
@@ -234,7 +251,10 @@ public class IncomingCallActivity extends Activity {
     protected void onDestroy() {
         MAIN.removeCallbacks(expire);
         MAIN.removeCallbacks(presenceTick);
-        if (current.get() == this) current = new WeakReference<>(null);
+        if (current.get() == this) {
+            current = new WeakReference<>(null);
+            CallChrome.setIncomingOverlayVisible(false);
+        }
         super.onDestroy();
     }
 

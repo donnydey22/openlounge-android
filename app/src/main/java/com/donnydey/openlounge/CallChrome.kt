@@ -4,6 +4,10 @@ import android.graphics.Typeface
 
 /** Shared first-design call metrics (dp), the same numbers as iOS OLMetric / CallScreen. */
 object CallChrome {
+    @Volatile @JvmStatic var incomingOverlayVisible = false
+    @Volatile @JvmStatic var callOverlayVisible = false
+    @JvmStatic fun ownOverlayVisible(): Boolean = incomingOverlayVisible || callOverlayVisible
+
     const val TOP_BAR = 56          // minimize / close bar
     const val ROW_BOTTOM = 24       // bottom row inset
     const val ROW_HEIGHT = 76       // 56 disc + 6 gap + 14 label

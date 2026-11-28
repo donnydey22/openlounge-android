@@ -140,6 +140,7 @@ public class MainActivity extends AppCompatActivity implements SessionBridge.Hos
     private CallAudioRoute.Device callUserPick = null;
     private String lastRouteReport = null;
     private String callId = null;
+    private String callInvitationId = null;
     private String callName = null;
     private AudioManager callAudioManager;
     private CallWakeLocks callWake;
@@ -250,6 +251,7 @@ public class MainActivity extends AppCompatActivity implements SessionBridge.Hos
             @Override
             public void handleOnBackPressed() {
                 if (locked) { moveTaskToBack(true); return; }
+                if (callId != null || CallMediaCoordinator.isActive()) { moveTaskToBack(true); return; }
                 if (webView != null && webView.getVisibility() == View.VISIBLE && webView.canGoBack()) {
                     webView.goBack();
                 } else {
@@ -676,6 +678,10 @@ public class MainActivity extends AppCompatActivity implements SessionBridge.Hos
             String q = data.getEncodedQuery();
             return (q == null || q.length() > 2000) ? "/auth/complete" : "/auth/complete?" + q;
         }
+        if (data != null && "openlounge".equals(data.getScheme()) && "call".equals(data.getHost())) {
+            String path = data.getEncodedPath();
+            return path != null && path.matches("^/[A-Za-z0-9_-]{1,64}$") ? "/call" + path : null;
+        }
         if (data != null && "https".equals(data.getScheme()) && "openlounge.app".equals(data.getHost())) {
             String path = data.getEncodedPath();
             if (path != null && path.matches("^/call/[A-Za-z0-9_-]{1,64}$")) {
@@ -735,6 +741,12 @@ public class MainActivity extends AppCompatActivity implements SessionBridge.Hos
                     .putExtra(Intent.EXTRA_TEXT, (text + " " + url).trim());
             startActivity(Intent.createChooser(send, getString(R.string.share_title)));
         });
+    }
+
+    @Override
+    public void copy(String text) {
+        android.content.ClipboardManager clipboard = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (clipboard != null) clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Open Lounge call link", text == null ? "" : text));
     }
 
     @Override
@@ -1002,7 +1014,7 @@ public class MainActivity extends AppCompatActivity implements SessionBridge.Hos
         OlCallPermissionPrompt.detach(this);
         super.onPause();
         CookieManager.getInstance().flush();
-        dispatchNativeVisibility(CallLockPolicy.shouldReportVisible(false, locked));
+        dispatchNativeVisibility(CallLockPolicy.shouldReportVisible(false, locked, CallChrome.ownOverlayVisible()));
         // privacy: cover the page in the recents thumbnail while the lock is on (unless our own prompt is up)
         if (!prompting && !locked && BiometricLock.isEnabled(this)) lockOverlay.setVisibility(View.VISIBLE);
     }
@@ -1026,7 +1038,7 @@ public class MainActivity extends AppCompatActivity implements SessionBridge.Hos
         super.onResume();
         activityForeground = true;
         OlCallPermissionPrompt.attach(this);
-        dispatchNativeVisibility(CallLockPolicy.shouldReportVisible(true, locked));
+        dispatchNativeVisibility(CallLockPolicy.shouldReportVisible(true, locked, CallChrome.ownOverlayVisible()));
         if (locked) dispatchNativeLock(true);
         scheduleFsiPrompt();
         if (locked) {
@@ -1095,6 +1107,18 @@ public class MainActivity extends AppCompatActivity implements SessionBridge.Hos
 
     // ---- 0.3.16 native call media host (CallMediaCoordinator.Host + SessionBridge.Host.nativeMediaResolve) ----
     @Override
+    public boolean callEntryOnline() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            Network n = cm == null ? null : cm.getActiveNetwork();
+            NetworkCapabilities c = n == null ? null : cm.getNetworkCapabilities(n);
+            return c != null && c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        } catch (RuntimeException ignored) {
+            return true; // inability to inspect the radio is not proof that the device is offline
+        }
+    }
+
+    @Override
     public void nativeMediaResolve(String reqId, boolean ok, String resultJson, String error) {
         String r = resultJson == null || resultJson.isEmpty() ? "null" : resultJson;
         String js = "(function(){try{window.__olNativeMediaResolve&&window.__olNativeMediaResolve(" + JSONObject.quote(reqId) + ","
@@ -1122,6 +1146,8 @@ public class MainActivity extends AppCompatActivity implements SessionBridge.Hos
             else if ("failed".equals(st)) { String reason = d.optString("reason", ""); handler.post(() -> NativeCallScreen.onNativeMediaFailed(cid, reason)); }
             else if ("ended".equals(st)) handler.post(() -> NativeCallScreen.onNativeMediaEnded(cid));
             else if ("remote-video".equals(st)) { boolean on = d.optBoolean("on", false); handler.post(() -> NativeCallScreen.onRemoteVideo(cid, on)); }
+            else if ("remote-frame".equals(st)) handler.post(() -> NativeCallScreen.onRemoteFrame(cid));
+            else if ("peer".equals(st)) { boolean on = d.optBoolean("online", false); boolean left = d.optBoolean("left", false); handler.post(() -> NativeCallScreen.onPeer(cid, on, left)); }
             else if ("camera-unavailable".equals(st)) handler.post(() -> NativeCallScreen.onCameraUnavailable(cid));
             else if ("remote-muted".equals(st)) { boolean on = d.optBoolean("on", false); handler.post(() -> NativeCallScreen.onRemoteMuted(cid, on)); }
         } catch (Exception ignored) {}
@@ -1256,11 +1282,13 @@ public class MainActivity extends AppCompatActivity implements SessionBridge.Hos
                 boolean video = m.optBoolean("video", false);
                 long expiresAt = m.optLong("expiresAt", System.currentTimeMillis() + 30_000L);
                 if (expiresAt <= System.currentTimeMillis()) break;
-                CallNotifications.show(this, id, name, photo, video, expiresAt);
+                callInvitationId = m.optString("invitationId", null);
+                CallNotifications.show(this, id, name, photo, video, expiresAt, callInvitationId);
                 break;
             }
             case "call:outgoing":
                 callId = id;
+                callInvitationId = m.optString("invitationId", null);
                 callName = m.optString("name", "");
                 if (callName.length() > 80) callName = callName.substring(0, 80);
                 // Do NOT enter MODE_IN_COMMUNICATION yet: the page's ringback is a normal media <audio> element and
@@ -1280,16 +1308,20 @@ public class MainActivity extends AppCompatActivity implements SessionBridge.Hos
                 // call focus/mode/route owned solely by the olcall engine (OlCallSession)
                 CallService.start(this, callId, callName, true);
                 break;
-            case "call:ended":
+            case "call:ended": {
+                String endedInvitation = m.optString("invitationId", "");
+                if (!endedInvitation.isEmpty() && callInvitationId != null && !endedInvitation.equals(callInvitationId)) break;
                 if (CallAudioPolicy.stopRingbackOn(type)) ringback(false);
                 CallMediaCoordinator.closeAll("page-call-ended"); // the only native-media teardown besides the page's op 'close'
-                if (!id.isEmpty()) CallNotifications.cancel(this, id);
+                if (!id.isEmpty()) CallNotifications.cancel(this, id, endedInvitation);
                 CallService.stop(this);
                 callAudio(false);
                 callId = null;
+                callInvitationId = null;
                 callName = null;
                 unlockForCall = false; // re-enable App Lock after the call
                 break;
+            }
             case "call:ringtonePrepare":
                 // the page is about to play the incoming ringtone: no live call → no left-over call-mode session
                 // (communication mode / voice stream made the ring thin and quiet) and the native engine stopped

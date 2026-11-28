@@ -79,6 +79,12 @@ class OlCallSession(
         val mediaFlowing: Boolean = false,
         /** Latest server-owned lifecycle snapshot (call:state); null until the server sends one. Read-only mirror. */
         val lifecycle: OlCallLifecycle? = null,
+        /** Relay/page presence and actual first decoded remote frame drive the link stage. */
+        val peerPresent: Boolean = false,
+        val peerLeft: Boolean = false,
+        val remoteFrame: Boolean = false,
+        /** Non-null when the signaling socket closed before media; the page retries with fresh credentials. */
+        val earlyClose: String? = null,
     )
 
     private val app = context.applicationContext
@@ -118,25 +124,49 @@ class OlCallSession(
         cameraOn = video, frontCamera = true, speakerOn = video, remoteMuted = false, remoteVideoOn = false,
     )
 
-    private val engineListener = object : OlTgcallsEngine.Listener {
-        override fun onState(s: OlTgcallsEngine.State) = update {
-            if (it.phase == Phase.Ended) return@update it // an ended call never goes back to Reconnecting/InCall
-            when (s) {
-                OlTgcallsEngine.State.Established -> {
-                    if (connectedAt == 0L) connectedAt = SystemClock.elapsedRealtime()
-                    it.copy(phase = Phase.InCall)
-                }
-                OlTgcallsEngine.State.Reconnecting -> if (connectedAt == 0L) it else it.copy(phase = Phase.Reconnecting)
-                OlTgcallsEngine.State.Failed -> { main.post { finish("tg-failed") }; it }
-                else -> it
+    private val joinKeyframes = OlKeyframeOnJoin(
+        send = { if (::engine.isInitialized) engine.requestKeyframe("join") },
+        clock = object : OlKeyframeOnJoin.Clock {
+            override fun now(): Long = SystemClock.elapsedRealtime()
+            override fun setTimeout(fn: () -> Unit, ms: Long): OlKeyframeOnJoin.Timer {
+                val task = Runnable { fn() }
+                main.postDelayed(task, ms)
+                return object : OlKeyframeOnJoin.Timer { override fun cancel() { main.removeCallbacks(task) } }
             }
+        },
+    )
+
+    private val engineListener = object : OlTgcallsEngine.Listener {
+        override fun onState(s: OlTgcallsEngine.State) {
+            update {
+                if (it.phase == Phase.Ended) return@update it // an ended call never goes back to Reconnecting/InCall
+                when (s) {
+                    OlTgcallsEngine.State.Established -> {
+                        if (connectedAt == 0L) connectedAt = SystemClock.elapsedRealtime()
+                        it.copy(phase = Phase.InCall)
+                    }
+                    OlTgcallsEngine.State.Reconnecting -> if (connectedAt == 0L) it else it.copy(phase = Phase.Reconnecting)
+                    OlTgcallsEngine.State.Failed -> { main.post { finish("tg-failed") }; it }
+                    else -> it
+                }
+            }
+            joinKeyframes.update(s == OlTgcallsEngine.State.Established, state.peerPresent)
         }
         override fun onAudioOpenReport(json: String) {
             if (JSONObject(json).optInt("ok") != 1) update { it.copy(audioError = json) }
         }
-        override fun onRemoteMedia(audioActive: Boolean, video: OlTgcallsEngine.RemoteVideo) = update {
-            it.copy(remoteMuted = !audioActive, remoteVideoOn = video == OlTgcallsEngine.RemoteVideo.Active)
+        override fun onRemoteMedia(audioActive: Boolean, video: OlTgcallsEngine.RemoteVideo) {
+            val videoOn = video == OlTgcallsEngine.RemoteVideo.Active
+            val turnedOn = videoOn && !state.remoteVideoOn
+            update { it.copy(remoteMuted = !audioActive, remoteVideoOn = videoOn, peerPresent = true, peerLeft = false, remoteFrame = if (turnedOn) false else it.remoteFrame) }
+            joinKeyframes.update(state.phase == Phase.InCall, true)
+            if (turnedOn) joinKeyframes.peerVideoOn()
         }
+        override fun onPeer(present: Boolean) {
+            update { it.copy(peerPresent = present, peerLeft = if (present) false else it.peerLeft, remoteFrame = if (present && !it.peerPresent) false else it.remoteFrame) }
+            joinKeyframes.update(state.phase == Phase.InCall, present)
+        }
+        override fun onEarlyClose(reason: String) { update { it.copy(earlyClose = reason) } }
         override fun onStats(json: JSONObject) {
             // Pion stats frame (every 2 s): PacketsOut[0] = audio packets the server forwarded to this phone
             val audioToUs = json.optJSONArray("PacketsOut")?.optLong(0) ?: 0L
@@ -162,6 +192,11 @@ class OlCallSession(
             if (frame.rotation != rotation) { rotation = frame.rotation; crumbs.event("video.rotation", "$side:${frame.rotation}") }
             size = "${frame.rotatedWidth}x${frame.rotatedHeight}"
             target.onFrame(frame)
+            if (side == "remote" && frames == 1) main.post {
+                joinKeyframes.remoteFrame()
+                if (!state.remoteFrame) update { it.copy(remoteFrame = true, peerPresent = true, peerLeft = false) }
+                markFlowing("video")
+            }
         }
         fun take(): Int { val n = frames; frames = 0; return n }
     }
@@ -350,6 +385,7 @@ class OlCallSession(
 
     private fun finish(reason: String) {
         if (state.phase == Phase.Ended) return
+        joinKeyframes.stop()
         update { it.copy(phase = Phase.Ended, endReason = reason) }
         runCatching { cm?.unregisterNetworkCallback(netCallback) }
         logFpsTail()

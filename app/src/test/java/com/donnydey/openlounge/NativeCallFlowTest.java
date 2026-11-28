@@ -39,6 +39,13 @@ public class NativeCallFlowTest {
         assertEquals("12:05", NativeCallFlow.timer(725));
     }
 
+    @Test public void linkActiveStageFollowsPresenceAndFirstFrame() {
+        assertEquals("Waiting for Sam…", NativeCallFlow.statusText(NativeCallFlow.Screen.ACTIVE, null, true, "Sam Rivera", false, false, false));
+        assertEquals("Sam left", NativeCallFlow.statusText(NativeCallFlow.Screen.ACTIVE, null, true, "Sam Rivera", false, true, false));
+        assertEquals("Connecting video…", NativeCallFlow.statusText(NativeCallFlow.Screen.ACTIVE, null, true, "Sam Rivera", true, false, false));
+        assertEquals("", NativeCallFlow.statusText(NativeCallFlow.Screen.ACTIVE, null, true, "Sam Rivera", true, false, true));
+    }
+
     @Test public void webToneColours() {
         assertEquals(NativeCallFlow.Tone.INITIATING, NativeCallFlow.tone(NativeCallFlow.Screen.RINGING));
         assertEquals(NativeCallFlow.Tone.INITIATING, NativeCallFlow.tone(NativeCallFlow.Screen.CONNECTING));

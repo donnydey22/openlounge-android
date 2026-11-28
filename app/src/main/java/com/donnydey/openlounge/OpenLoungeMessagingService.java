@@ -45,7 +45,7 @@ public class OpenLoungeMessagingService extends FirebaseMessagingService {
             return;
         }
         if ("call_cancel".equals(type)) {
-            CallNotifications.cancel(this, d.get("callId"));
+            CallNotifications.cancel(this, d.get("callId"), d.get("invitationId"));
             return;
         }
         String tag = d.containsKey("tag") ? d.get("tag") : "openlounge";

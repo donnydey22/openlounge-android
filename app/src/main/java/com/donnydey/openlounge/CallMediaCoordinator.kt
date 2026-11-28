@@ -33,6 +33,7 @@ object CallMediaCoordinator {
     @Volatile private var videoOn = false
     @Volatile private var muted = false
     @Volatile private var callId: String? = null
+    @Volatile private var linkRoom = false
     /** in-call route pick from the call screen: null = automatic (headset first, else video->speaker / audio->earpiece) */
     @Volatile private var speakerPick: Boolean? = null
     private const val ACCEPT_TIMEOUT_MS = 20_000L
@@ -57,6 +58,7 @@ object CallMediaCoordinator {
                 val id = c.optString("callId"); if (id.isEmpty()) return done(false, null, "callId required")
                 val freshEntry = callId != id || olcall == null
                 callId = id
+                linkRoom = c.optBoolean("link", false)
                 val media = c.optJSONObject("media")
                 val wantVideo = LinkJoinPolicy.videoOnAtEntry(c)
                 if (freshEntry && LinkJoinPolicy.micFgsBeforeConnect(c)) muted = false // fresh link entry opens mic ON
@@ -142,6 +144,7 @@ object CallMediaCoordinator {
             CallService.setCamera(ctx, wantVideo) // t6107u: a call that starts with the camera on claims the camera type
             olcall?.let { it.hangup("replaced"); olcall = null; NativeCallVideo.endOlcall() }
             var answered = false
+            var earlyClosed = false
             lateinit var oc: OlcallCall
             oc = OlcallCall(ctx, id, media, wantVideo, peerId,
                 // server call:state on this leg's socket -> every call screen (single writer: the olcall server)
@@ -176,6 +179,10 @@ object CallMediaCoordinator {
                     CallDiskLog.mark("olcall-ended", "reason=$reason connected=$wasConnected")
                     OlCallLogs.kick()
                     if (olcall === oc) {
+                        if (earlyClosed && linkRoom && !wasConnected) {
+                            if (!answered) { answered = true; done(false, null, "network:olcall:ws-closed-before-media") }
+                            return@OlcallCall
+                        }
                         val normal = reason == "local-hangup" || reason.startsWith("bye")
                         if (!normal) {
                             host?.emit(JSONObject().put("state", "failed").put("callId", id).put("reason", reason).toString())
@@ -185,7 +192,19 @@ object CallMediaCoordinator {
                         if (!answered) { answered = true; done(false, null, "network:olcall:$reason") }
                     }
                 },
-                onRemoteMuted = { m -> if (current()) host?.emit(JSONObject().put("state", "remote-muted").put("callId", id).put("on", m).toString()) })
+                onRemoteMuted = { m -> if (current()) host?.emit(JSONObject().put("state", "remote-muted").put("callId", id).put("on", m).toString()) },
+                onEarlyClose = { reason ->
+                    if (current() && com.donnydey.openlounge.olcall.OlRejoinRetry.shouldRetry(linkRoom, active, reason)) {
+                        earlyClosed = true
+                        host?.emit(JSONObject().put("state", "early-close").put("callId", id).put("reason", reason).toString())
+                    }
+                },
+                onPeer = { present, left ->
+                    if (current()) host?.emit(JSONObject().put("state", "peer").put("callId", id).put("online", present).put("left", left).toString())
+                },
+                onRemoteFrame = {
+                    if (current()) host?.emit(JSONObject().put("state", "remote-frame").put("callId", id).toString())
+                })
             olcall = oc
             oc.start()
             val timeout = Runnable {
@@ -286,7 +305,7 @@ object CallMediaCoordinator {
         connectTimeout?.let(main::removeCallbacks); connectTimeout = null
         val ending = callId
         olcall?.let { it.hangup(cause); olcall = null; NativeCallVideo.endOlcall() }
-        callId = null; muted = false; speakerPick = null; mediaFlowingId = null; CallDiskLog.mark("close-all", "cause=$cause")
+        callId = null; linkRoom = false; muted = false; speakerPick = null; mediaFlowingId = null; CallDiskLog.mark("close-all", "cause=$cause")
         ending?.let(NativeCallScreen::onNativeMediaEnded)
         if (videoOn) { videoOn = false; host?.nativeCallVideo(false) }
         if (active) { active = false; host?.nativeCallAudio(false) }

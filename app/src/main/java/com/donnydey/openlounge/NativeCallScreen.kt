@@ -76,6 +76,14 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
             if (on) remoteCam.add(id) else remoteCam.remove(id)
             screens.toList().forEach { it.onRemoteCam(id, on) }
         }
+        @JvmStatic fun onPeer(id: String, online: Boolean, left: Boolean) {
+            if (id.isEmpty()) return
+            screens.toList().forEach { it.onPeerPresence(id, online, left) }
+        }
+        @JvmStatic fun onRemoteFrame(id: String) {
+            if (id.isEmpty()) return
+            screens.toList().forEach { it.onFirstRemoteFrame(id) }
+        }
 
         /**
          * Main thread. A server call:state snapshot, from either route: the olcall leg socket (OlcallCall.onLifecycle)
@@ -129,8 +137,8 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
     private val tick = object : Runnable {
         override fun run() {
             if (state != NativeCallFlow.Screen.ACTIVE) return
-            val s = (SystemClock.elapsedRealtime() - establishedAt) / 1000
-            status.text = NativeCallFlow.timer(s)
+            if (link && (!peerPresent || !remoteFrame)) render()
+            else status.text = NativeCallFlow.timer((SystemClock.elapsedRealtime() - establishedAt) / 1000)
             ui.postDelayed(this, 1000)
         }
     }
@@ -147,6 +155,7 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
             "call:outgoing" -> if (id.isNotEmpty() && callId != id) { link = false; begin(id, m.optString("name", ""), m.optBoolean("video"), m.optString("photo", ""), if (CallPresence.hasField(m)) CallPresence.fromMessage(m) else null) }
             "call:answering" -> if (id.isNotEmpty() && callId != id) { link = m.optBoolean("link", false); begin(id, m.optString("name", "").ifEmpty { incoming?.takeIf { it.first == id }?.second.orEmpty() }, m.optBoolean("video"), m.optString("photo", "").ifEmpty { incomingPhoto?.takeIf { it.first == id }?.second.orEmpty() }, if (CallPresence.hasField(m)) CallPresence.fromMessage(m) else incomingPresence?.takeIf { it.first == id }?.second); if (m.optBoolean("link", false)) { link = true; render() } }
             "call:lifecycle" -> OlCallLifecycle.parse(m.optJSONObject("lifecycle"))?.let { onServerLifecycle(it) }
+            "call:peer" -> onPeerPresence(id, m.optBoolean("online"), m.optBoolean("left"))
             "call:muted" -> { muted = m.optBoolean("muted"); render() }
             "call:audioRoute" -> if (m.has("speaker")) { speakerOn = m.optBoolean("speaker"); render() }
         }
@@ -158,11 +167,35 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
     private var remoteMuted = false
     private lateinit var muteBadge: android.widget.ImageView
     private fun onCamUnavailable(id: String) { if (view != null && id == callId) { camOn = false; render() } }
-    private fun onRemoteCam(id: String, on: Boolean) { if (view != null && id == callId) { remoteOn = on; render() } }
+    private fun onRemoteCam(id: String, on: Boolean) {
+        if (view == null || id != callId) return
+        val turnedOn = on && !remoteOn
+        remoteOn = on
+        if (on) { peerPresent = true; peerLeft = false }
+        if (turnedOn || !on) remoteFrame = false
+        render()
+    }
+    private fun onPeerPresence(id: String, online: Boolean, left: Boolean) {
+        if (view == null || id != callId || !link) return
+        val rejoined = online && !peerPresent
+        peerPresent = online
+        if (online) peerLeft = false else if (left) peerLeft = true
+        if (!online || rejoined) remoteFrame = false
+        if (left) remoteOn = false
+        render()
+    }
+    private fun onFirstRemoteFrame(id: String) {
+        if (view == null || id != callId) return
+        peerPresent = true; peerLeft = false; remoteFrame = true
+        render()
+    }
     /** Durable-room entry: any ring is a separate invitation overlay. Alone with this leg up reads "Waiting for <name>…". */
     private var link = false
     /** The other person's camera is on (their video is the big tile); off = their avatar tile. */
     private var remoteOn = false
+    private var peerPresent = false
+    private var peerLeft = false
+    private var remoteFrame = false
     /** Video stage: in the room with a camera on either side (no cameras = the plain avatar screen). */
     private val stageOn get() = nativeVideo && !failed && live && (remoteOn || camOn)
     /**
@@ -170,7 +203,7 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
      * The window used to go fully transparent here with the remote renderer hidden, so the stage showed whatever
      * was under it (clear / black). Only the self-view PiP stays a hole onto its renderer (StageBackdrop.hole).
      */
-    private val avatarTile get() = stageOn && !remoteOn
+    private val avatarTile get() = stageOn && (!remoteOn || (link && !remoteFrame))
 
     /** A server snapshot for this screen's call drives the surface. Snapshots for other calls are kept in [latest]. */
     private fun applyLifecycle(l: OlCallLifecycle) {
@@ -199,7 +232,7 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
     private var incomingPresence: Pair<String, String?>? = null
 
     private fun begin(id: String, peer: String, v: Boolean, photo: String = "", presence: String? = null) {
-        val keepLink = link; dismiss(); link = keepLink; callId = id; remoteOn = id in remoteCam; remoteMuted = id in remoteMic; video = v; camOn = v; muted = false; speakerOn = v; facing = "user"; failed = false; failedText = null; media = id in mediaUp; lifecycle = null; endedReason = null
+        val keepLink = link; dismiss(); link = keepLink; callId = id; remoteOn = id in remoteCam; remoteMuted = id in remoteMic; peerPresent = false; peerLeft = false; remoteFrame = false; video = v; camOn = v; muted = false; speakerOn = v; facing = "user"; failed = false; failedText = null; media = id in mediaUp; lifecycle = null; endedReason = null
         if (!Prefs.nativeCallUi(act)) { callId = null; return }
         photoLoading = null
         build(); name.text = peer.ifEmpty { act.getString(R.string.app_name) }; loadPhoto(id, photo)
@@ -243,7 +276,7 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
         ui.postDelayed(endLinger, 1800) // web engine.ts:93 ENDED_LINGER_MS
     }
 
-    private fun dismiss() { ui.removeCallbacks(endLinger); endedCard = false; ui.removeCallbacks(tick); ui.removeCallbacks(hideCtl); ui.removeCallbacks(presenceTick); ui.removeCallbacks(quickPeek); view?.let { root.removeView(it) }; view = null; state = null; lifecycle = null; endedReason = null; callId = null; hidden = false; establishedAt = 0L; nativeVideo = false; minimized = false; failed = false; failedText = null; link = false; remoteOn = false }
+    private fun dismiss() { ui.removeCallbacks(endLinger); endedCard = false; ui.removeCallbacks(tick); ui.removeCallbacks(hideCtl); ui.removeCallbacks(presenceTick); ui.removeCallbacks(quickPeek); view?.let { root.removeView(it) }; view = null; state = null; lifecycle = null; endedReason = null; callId = null; hidden = false; establishedAt = 0L; nativeVideo = false; minimized = false; failed = false; failedText = null; link = false; remoteOn = false; peerPresent = false; peerLeft = false; remoteFrame = false }
 
     private fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), act.resources.displayMetrics).toInt()
 
@@ -626,7 +659,7 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
         failBanner.visibility = if (failed) View.VISIBLE else View.GONE
         top.visibility = if (hide) View.INVISIBLE else View.VISIBLE
         // Pre-answer card is opaque: tiles stay hidden (engine keeps running) until the answered event.
-        if (nativeVideo) { NativeCallVideo.show(stage); if (stage && !remoteOn) NativeCallVideo.showRemote(false); if (stage && !camOn) NativeCallVideo.showLocal(false) }
+        if (nativeVideo) { NativeCallVideo.show(stage); if (stage && avatarTile) NativeCallVideo.showRemote(false); if (stage && !camOn) NativeCallVideo.showLocal(false) }
         if (stage && showCtl) {
             ui.removeCallbacks(hideCtl)
             ui.postDelayed(hideCtl, 4000)
@@ -663,11 +696,13 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
             // end card: same structure as the calling screen (avatar, name, status), status = duration
             val t = NativeCallFlow.endedText(endedReason)
             status.text = if (endedSecs >= 0) "$t · " + NativeCallFlow.timer(endedSecs) else t
-        } else if (state != NativeCallFlow.Screen.ACTIVE) {
-            status.text = NativeCallFlow.statusText(state, lifecycle?.reason, link && media, name.text?.toString().orEmpty())
-        } else if (establishedAt > 0L) {
-            // answered: the timer shows at once (0:00), not only from the first tick
-            status.text = NativeCallFlow.timer((SystemClock.elapsedRealtime() - establishedAt) / 1000)
+        } else {
+            val stageStatus = NativeCallFlow.statusText(state, lifecycle?.reason, link && (media || state == NativeCallFlow.Screen.ACTIVE), name.text?.toString().orEmpty(), peerPresent, peerLeft, remoteFrame)
+            if (stageStatus.isNotEmpty()) status.text = stageStatus
+            else if (state == NativeCallFlow.Screen.ACTIVE && establishedAt > 0L) {
+                // answered with the first remote frame: the timer shows at once (0:00), not only from the first tick
+                status.text = NativeCallFlow.timer((SystemClock.elapsedRealtime() - establishedAt) / 1000)
+            }
         }
         // Pre-answer (calling / ringing / connecting): the in-call row's look, same as iOS 133 CallScreen.controlRow:
         // Speaker / Mute / End call. Speaker and Mute run the very same in-call actions, enabled only once this

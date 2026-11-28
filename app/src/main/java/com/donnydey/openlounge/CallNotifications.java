@@ -19,6 +19,7 @@ import androidx.core.app.Person;
 import androidx.core.content.ContextCompat;
 
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Incoming call ring (NATIVE_SPEC.md §4): FCM data {type:"call_incoming", callId, callerId, callerName, callerPhoto,
@@ -42,6 +43,8 @@ final class CallNotifications {
     static final String EXTRA_PHOTO = "caller_photo";
     static final String EXTRA_VIDEO = "video";
     static final String EXTRA_EXPIRES = "expires_at";
+    static final String EXTRA_INVITATION_ID = "invitation_id";
+    private static final Map<String, String> ACTIVE_INVITATIONS = new ConcurrentHashMap<>();
     static final long[] VIBRATION = {0, 800, 600, 800, 600, 800, 600, 800};
 
     private CallNotifications() {}
@@ -89,23 +92,37 @@ final class CallNotifications {
         String photo = d.get("callerPhoto");
         boolean video = "1".equals(d.get("video")) || "true".equals(d.get("video"));
         CallApi.rememberDeclineToken(ctx, callId, d.get("declineToken"), expiresAt); // 0.3.2: session-less Decline
-        show(ctx, callId, name, photo, video, expiresAt);
+        show(ctx, callId, name, photo, video, expiresAt, d.get("invitationId"));
         return true;
     }
 
     static void show(Context ctx, String callId, String name, String photo, boolean video, long expiresAt) {
+        show(ctx, callId, name, photo, video, expiresAt, null);
+    }
+
+    static void show(Context ctx, String callId, String name, String photo, boolean video, long expiresAt, String invitationId) {
         // One ringing door (t6093u): every ring is a video ring into the always-alive A/V room. An old build's audio
         // ring (video=false) rings the same video surface; the audio-call ring path is gone.
         video = true;
+        if (invitationId == null || invitationId.isEmpty()) ACTIVE_INVITATIONS.remove(callId);
+        else ACTIVE_INVITATIONS.put(callId, invitationId);
         ensureChannels(ctx);
-        Intent full = IncomingCallActivity.intent(ctx, callId, name, photo, video, expiresAt);
+        Intent full = IncomingCallActivity.intent(ctx, callId, name, photo, video, expiresAt, invitationId);
         if (MainActivity.isVisible()) {
             // A full-screen intent does not launch while the app is in front; show the same native overlay there.
-            try { ctx.startActivity(full); } catch (RuntimeException e) { Log.w(TAG, "incoming overlay failed: " + e.getClass().getSimpleName()); }
+            CallChrome.setIncomingOverlayVisible(true);
+            try {
+                ctx.startActivity(full);
+                CallDiskLog.mark("banner_shown", "callId=" + callId + " invitationId=" + (invitationId == null ? "" : invitationId));
+            } catch (RuntimeException e) {
+                CallChrome.setIncomingOverlayVisible(false);
+                CallDiskLog.mark("banner_failed:" + e.getClass().getSimpleName(), "callId=" + callId);
+                Log.w(TAG, "incoming overlay failed: " + e.getClass().getSimpleName());
+            }
         }
         PendingIntent fullPi = PendingIntent.getActivity(ctx, callId.hashCode(), full,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        Intent accept = IncomingCallActivity.intent(ctx, callId, name, photo, video, expiresAt).setAction(IncomingCallActivity.ACTION_ACCEPT);
+        Intent accept = IncomingCallActivity.intent(ctx, callId, name, photo, video, expiresAt, invitationId).setAction(IncomingCallActivity.ACTION_ACCEPT);
         PendingIntent acceptPi = PendingIntent.getActivity(ctx, callId.hashCode() + 1, accept,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         PendingIntent declinePi = CallActionReceiver.pending(ctx, CallActionReceiver.ACTION_DECLINE, callId);
@@ -144,24 +161,38 @@ final class CallNotifications {
         n.flags |= Notification.FLAG_INSISTENT; // keep ringing until answered / declined / cancelled
         if (Build.VERSION.SDK_INT >= 34) {
             NotificationManager nm = ctx.getSystemService(NotificationManager.class);
-            if (nm != null && !nm.canUseFullScreenIntent()) {
-                Log.i(TAG, "full-screen intent not allowed: heads-up ring only");
-                FullScreenIntentPrompt.markRangWithoutFullScreen(ctx); // one more explainer after a real missed lock-screen ring
+            if (nm != null) {
+                boolean granted = nm.canUseFullScreenIntent();
+                CallDiskLog.mark("fsi_permission:" + (granted ? "granted" : "denied"), "callId=" + callId);
+                if (!granted) {
+                    Log.i(TAG, "full-screen intent not allowed: heads-up ring only");
+                    FullScreenIntentPrompt.markRangWithoutFullScreen(ctx); // one more explainer after a real missed lock-screen ring
+                }
             }
         }
         try {
             NotificationManagerCompat.from(ctx).notify(callId, NOTIF_ID, n);
             Log.i(TAG, "incoming call notification posted");
         } catch (SecurityException e) {
+            CallDiskLog.mark("banner_failed:" + e.getClass().getSimpleName(), "callId=" + callId);
             Log.w(TAG, "POST_NOTIFICATIONS not granted: no native ring");
         }
     }
 
     static void cancel(Context ctx, String callId) {
+        cancel(ctx, callId, null);
+    }
+
+    static void cancel(Context ctx, String callId, String invitationId) {
         if (callId == null) return;
+        if (invitationId != null && !invitationId.isEmpty()) {
+            String active = ACTIVE_INVITATIONS.get(callId);
+            if (active != null && !invitationId.equals(active)) return;
+        }
+        ACTIVE_INVITATIONS.remove(callId);
         PushWake.release(callId); // ring over here: no push-wake ring for this call any more
         NotificationManagerCompat.from(ctx).cancel(callId, NOTIF_ID);
-        IncomingCallActivity.dismiss(callId);
+        IncomingCallActivity.dismiss(callId, invitationId);
     }
 
     /**

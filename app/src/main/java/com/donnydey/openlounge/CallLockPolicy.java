@@ -10,7 +10,12 @@ final class CallLockPolicy {
 
     /** Report presence:visible to the page only when the activity is foregrounded and unlocked. */
     static boolean shouldReportVisible(boolean activityForeground, boolean locked) {
-        return activityForeground && !locked;
+        return shouldReportVisible(activityForeground, locked, false);
+    }
+
+    /** Open Lounge's incoming/call overlay keeps the page connected while MainActivity is paused. */
+    static boolean shouldReportVisible(boolean activityForeground, boolean locked, boolean ownOverlayVisible) {
+        return (activityForeground || ownOverlayVisible) && !locked;
     }
 
     /** /call/<id> or /call/<id>?accept=1 (and accept=1 in the query) — unlock so the call UI is reachable. */

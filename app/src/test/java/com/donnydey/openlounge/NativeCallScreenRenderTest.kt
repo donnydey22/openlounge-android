@@ -172,7 +172,13 @@ class NativeCallScreenRenderTest {
         assertTrue("camera toggle present in the link room: $t", t.contains("Video") || t.contains("Camera"))
         lc(s, "L1", "in_room", viaPage = false)
         t = texts(root); snap(root, "L2-link-live-avatar")
-        assertTrue("in_room: timer, no Waiting/Connecting: $t", t.any { Regex("^\\d+:\\d\\d$").matches(it) } && !t.contains("Connecting…") && !t.any { it.startsWith("Waiting for") })
+        assertTrue("in_room without a peer: avatar + Waiting for Jordan…, no timer: $t", t.contains("Waiting for Jordan…") && !t.contains("Connecting video…") && t.none { Regex("^\\d+:\\d\\d$").matches(it) })
+        NativeCallScreen.onPeer("L1", true, false); t = texts(root)
+        assertTrue("peer present before first frame: Connecting video…: $t", t.contains("Connecting video…"))
+        NativeCallScreen.onPeer("L1", false, true); t = texts(root)
+        assertTrue("peer left: Jordan left: $t", t.contains("Jordan left"))
+        NativeCallScreen.onPeer("L1", true, false); NativeCallScreen.onRemoteFrame("L1"); t = texts(root)
+        assertTrue("first remote frame restores the timer: $t", t.any { Regex("^\\d+:\\d\\d$").matches(it) })
         assertTrue("controls: Speaker / Video / Mute / End call: $t", t.containsAll(listOf("Speaker", "Mute", "End call")) && t.contains("Video"))
         findClickable(root, "Video")!!.performClick()
         s.onNativeVideo(true)
@@ -208,8 +214,11 @@ class NativeCallScreenRenderTest {
         assertTrue("S1 stage is the opaque backdrop, not the app under it (centre ${Integer.toHexString(b.getPixel(540, 1170))})", b.getPixel(540, 1170) != hall && Color.alpha(b.getPixel(540, 1170)) == 255)
         assertTrue("S1 their name/avatar tile shows: ${texts(root)}", texts(root).contains("Jordan Ellis"))
         assertEquals("S1 self-view PiP is a hole onto the camera renderer", 0, Color.alpha(b.getPixel(px, py)))
-        // S2 both cameras on: their video (stage transparent onto the remote renderer), own PiP
+        // S2 a video track alone is not readiness: keep the avatar until the first decoded frame.
         NativeCallScreen.onRemoteVideo("P1", true)
+        b = snap(root, "S2-track-without-frame")
+        assertTrue("S2 avatar remains before a rendered frame", ringBoxOf(root)?.isShown == true)
+        NativeCallScreen.onRemoteFrame("P1")
         b = snap(root, "S2-both-cams-on")
         assertTrue("S2 avatar tile gone over their video: ${texts(root)}", !hasPhoto(ringBoxOf(root) ?: root) || ringBoxOf(root)?.isShown != true)
         // S3 their camera on, mine off: camera-off self tile
@@ -226,10 +235,11 @@ class NativeCallScreenRenderTest {
         NativeCallScreen.onRemoteVideo("P1", false)
         b = snap(root, "S4-both-cams-off")
         assertTrue("S4 avatar screen: ${texts(root)}", texts(root).contains("Jordan Ellis") && b.getPixel(540, 1170) != hall)
-        // S5 they left (link): alone again = avatar + Waiting for Jordan…
+        // S5 they left (link): alone again = avatar + Jordan left
+        NativeCallScreen.onPeer("P1", false, true)
         lc(s, "P1", "connecting", viaPage = false)
         snap(root, "S5-they-left-waiting")
-        assertTrue("S5 Waiting for Jordan…: ${texts(root)}", texts(root).contains("Waiting for Jordan…"))
+        assertTrue("S5 Jordan left: ${texts(root)}", texts(root).contains("Jordan left"))
     }
 
     /** t6111u: a link opens camera-on; the camera refused at join = the camera-off self tile, call goes on with audio. */
