@@ -197,7 +197,7 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
     private var peerLeft = false
     private var remoteFrame = false
     /** Video stage: in the room with a camera on either side (no cameras = the plain avatar screen). */
-    private val stageOn get() = nativeVideo && !failed && live && (remoteOn || camOn)
+    private val stageOn get() = nativeVideo && !failed && inRoomUi && (remoteOn || camOn)
     /**
      * Web parity (t6106u): their camera off on the video stage = their avatar tile on the opaque stage backdrop.
      * The window used to go fully transparent here with the remote renderer hidden, so the stage showed whatever
@@ -226,6 +226,10 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
     private var media = false
     /** The full call UI (row, timer, video, minimize) shows only in the server's in_room state. */
     private val live get() = state == NativeCallFlow.Screen.ACTIVE
+    /** Meet-style: every live call state draws the in-room UI (NativeCallFlow.inRoomUi); media rules still use [live]/[media]. */
+    private val inRoomUi get() = NativeCallFlow.inRoomUi(state) && !failed && !endedCard
+    /** In the room before this phone's renderers exist: the self-view slot shows the camera tile, never nothing. */
+    private val selfSlot get() = inRoomUi && video && !stageOn
     private lateinit var endBtn: Btn
     private var incoming: Pair<String, String>? = null
     private var incomingPhoto: Pair<String, String>? = null
@@ -536,7 +540,7 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
     private fun selfView(stage: Boolean) {
         if (view == null) return
         val p = pipTouch as android.widget.ImageView
-        val off = stage && !camOn
+        val off = (stage && !camOn) || selfSlot
         p.background = if (off) GradientDrawable().apply { cornerRadius = dp(CallPip.RADIUS).toFloat(); setColor(0xFF27272A.toInt()) } else null
         p.setImageResource(if (off) R.drawable.ol_call_video_off else 0)
         p.contentDescription = if (off) "Self view, camera off" else "Self view"
@@ -649,11 +653,11 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
         val hide = stage && !showCtl
         topShadow.visibility = if (stage && !hide) View.VISIBLE else View.GONE
         bottomShadow.visibility = topShadow.visibility
-        pipTouch.visibility = if (stage) View.VISIBLE else View.GONE
-        if (stage) placePip(false)
+        pipTouch.visibility = if (stage || selfSlot) View.VISIBLE else View.GONE
+        if (stage || selfSlot) placePip(false)
         selfView(stage)
         row.visibility = if (hide || failed || endedCard) View.GONE else View.VISIBLE
-        minBtn.visibility = if (hide || incomingOrEnded || !live) View.GONE else View.VISIBLE
+        minBtn.visibility = if (hide || incomingOrEnded || !inRoomUi) View.GONE else View.VISIBLE
         closeBtn.visibility = if (failed || endedCard) View.VISIBLE else View.GONE
         retryRow.visibility = if (failed && !hide) View.VISIBLE else View.GONE
         failBanner.visibility = if (failed) View.VISIBLE else View.GONE
@@ -709,21 +713,22 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
         // phone's olcall leg is up (media = olcall onConnected, iOS engineUp), so they never act on a leg that does
         // not exist yet; End call is the same end action Cancel ran.
         // Audio in-call (Donny's design): Speaker (white when on), Mute, End call. Video row only on the video stage.
-        val pre = !live && !failed && !endedCard
+        // the in-room row's controls act only on a leg that exists (this phone's olcall leg up, or in_room)
+        val legUp = live || media
         // One path (t6093u): every live call is the same audio + video room, so the camera toggle is always in the row.
         // Once this phone's olcall leg is up (media) the camera works too: alone in a link ("Waiting for <name>…") and the
         // video-ring caller ("Ringing…", already in the live room) get the toggle before the other side is in.
-        val videoRow = (!pre || media) && !failed && !endedCard
+        val videoRow = legUp && !failed && !endedCard
         endBtn.label.text = "End call"
         bFirst.box.visibility = View.VISIBLE
         bMic.box.visibility = View.VISIBLE
         bFlip.box.visibility = if (camOn && videoRow) View.VISIBLE else View.GONE
         // Same lucide glyphs as iOS (Assets.xcassets ol_call_*): speaker without/with second wave, plain hung-up handset.
         bFlip.set("Flip", R.drawable.ol_call_flip)
-        bFirst.set("Speaker", if (speakerOn) R.drawable.ol_call_speaker else R.drawable.ol_call_speaker_off, active = speakerOn, enabled = !pre || media)
+        bFirst.set("Speaker", if (speakerOn) R.drawable.ol_call_speaker else R.drawable.ol_call_speaker_off, active = speakerOn, enabled = legUp)
         bVid.box.visibility = if (videoRow) View.VISIBLE else View.GONE
         bVid.set(if (camOn) "Camera" else "Video", if (camOn) R.drawable.ol_call_video else R.drawable.ol_call_video_off, active = camOn)
-        bMic.set(if (muted) "Unmute" else "Mute", if (muted) R.drawable.ol_call_mic_off else R.drawable.ol_call_mic, active = muted, enabled = !pre || media)
+        bMic.set(if (muted) "Unmute" else "Mute", if (muted) R.drawable.ol_call_mic_off else R.drawable.ol_call_mic, active = muted, enabled = legUp)
         muteBadge.visibility = if (remoteMuted && live && !failed && !endedCard) View.VISIBLE else View.GONE
         applyChrome(v)
     }

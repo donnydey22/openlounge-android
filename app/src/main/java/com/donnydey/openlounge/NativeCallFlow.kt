@@ -11,14 +11,25 @@ import com.donnydey.openlounge.olcall.OlCallLifecycle.State
  *
  *   idle        -> no surface
  *   ringing     -> RINGING     "Ringing…"   (one Ringing state; the callee's ring surface is the incoming screen)
- *   answering   -> ANSWERING   "Connecting…"
+ *   answering   -> ANSWERING   "Waiting for <first name>…" (in-room UI; no standalone Connecting screen, Donny 12:54 MST Nov 29)
  *   joining_url -> JOINING     "Joining…"   (link door)
- *   connecting  -> CONNECTING  "Connecting…" (fast pulse)
+ *   connecting  -> CONNECTING  "Waiting for <first name>…" (in-room UI)
  *   in_room     -> ACTIVE      timer        (InRoom internally, the active layout on screen)
  *   terminal    -> FAILED (reason failed: Failed screen with Call again) or ENDED (reason text)
  */
 object NativeCallFlow {
     enum class Screen { RINGING, ANSWERING, JOINING, CONNECTING, ACTIVE, ENDED, FAILED }
+
+    /**
+     * Meet-style room (Donny 12:54 MST Nov 29 2026): every live call surface — the DM header video caller from the first
+     * tap (ringing), the accepted callee (answering / connecting) and both link doors (joining) — IS the in-room UI:
+     * self-view, the in-room row and minimize, waiting/ringing words in the room. No separate pre-room "Connecting…"
+     * card. Display only: the server lifecycle and every transition are unchanged.
+     */
+    @JvmStatic fun inRoomUi(s: Screen?): Boolean = when (s) {
+        Screen.RINGING, Screen.ANSWERING, Screen.JOINING, Screen.CONNECTING, Screen.ACTIVE -> true
+        Screen.ENDED, Screen.FAILED, null -> false
+    }
 
     /** BaoTime state colours, same values as web calls.module.css tint_*. */
     enum class Tone(val from: Int, val to: Int) {
@@ -79,6 +90,8 @@ object NativeCallFlow {
         waitingLink && !peerPresent && peerLeft -> "${firstName(peer)} left"
         waitingLink && !peerPresent -> waitingFor(peer)
         waitingLink && !remoteFrame && (s == Screen.CONNECTING || s == Screen.JOINING || s == Screen.ANSWERING || s == Screen.ACTIVE) -> "Connecting video…"
+        // in-room waiting words for an accepted ring or a link door whose own leg is not up yet (never "Connecting…")
+        s == Screen.ANSWERING || s == Screen.JOINING || s == Screen.CONNECTING -> waitingFor(peer)
         else -> statusFor(s, reason)
     }
 
@@ -87,8 +100,7 @@ object NativeCallFlow {
 
     private fun statusFor(s: Screen?, reason: Reason?): String = when (s) {
         Screen.RINGING -> "Ringing…"
-        Screen.ANSWERING, Screen.CONNECTING -> "Connecting…"
-        Screen.JOINING -> "Joining…"
+        Screen.ANSWERING, Screen.CONNECTING, Screen.JOINING -> "Joining…"
         Screen.FAILED -> "Call failed"
         Screen.ENDED -> endedText(reason)
         Screen.ACTIVE, null -> ""
@@ -110,10 +122,10 @@ object NativeCallFlow {
         else -> Tone.INITIATING
     }
 
-    /** Avatar rings: slow pulse while ringing, fast pulse while answering / joining / connecting, none otherwise. */
+    /** Avatar rings: slow pulse while ringing only; in-room states never pulse like a pre-room card (Donny 12:54). */
     @JvmStatic fun pulseMs(s: Screen?): Long = when (s) {
         Screen.RINGING -> 2400L
-        Screen.ANSWERING, Screen.JOINING, Screen.CONNECTING -> 1100L
+        Screen.ANSWERING, Screen.JOINING, Screen.CONNECTING -> 0L
         else -> 0L
     }
 

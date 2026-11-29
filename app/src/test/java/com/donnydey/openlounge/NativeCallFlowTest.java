@@ -25,9 +25,9 @@ public class NativeCallFlowTest {
 
     @Test public void baoTimeWording() {
         assertEquals("Ringing…", NativeCallFlow.statusText(NativeCallFlow.Screen.RINGING, null));
-        assertEquals("Connecting…", NativeCallFlow.statusText(NativeCallFlow.Screen.ANSWERING, null));
-        assertEquals("Connecting…", NativeCallFlow.statusText(NativeCallFlow.Screen.CONNECTING, null));
-        assertEquals("Joining…", NativeCallFlow.statusText(NativeCallFlow.Screen.JOINING, null));
+        assertEquals("Waiting for them…", NativeCallFlow.statusText(NativeCallFlow.Screen.ANSWERING, null));
+        assertEquals("Waiting for them…", NativeCallFlow.statusText(NativeCallFlow.Screen.CONNECTING, null));
+        assertEquals("Waiting for them…", NativeCallFlow.statusText(NativeCallFlow.Screen.JOINING, null));
         assertEquals("", NativeCallFlow.statusText(NativeCallFlow.Screen.ACTIVE, null));
         assertEquals("Declined", NativeCallFlow.endedText(Reason.Declined));
         assertEquals("No answer", NativeCallFlow.endedText(Reason.Missed));
@@ -46,6 +46,23 @@ public class NativeCallFlowTest {
         assertEquals("", NativeCallFlow.statusText(NativeCallFlow.Screen.ACTIVE, null, true, "Sam Rivera", true, false, true));
     }
 
+    /** Must-pass (Donny 12:54 MST Nov 29): no state of any entry path reads "Connecting…"; every live state is in-room. */
+    @Test public void noConnectingScreenAndEveryLiveStateIsInRoom() {
+        for (NativeCallFlow.Screen sc : NativeCallFlow.Screen.values()) {
+            for (boolean link : new boolean[]{false, true}) for (boolean present : new boolean[]{false, true})
+                assertNotEquals(sc + " link=" + link, "Connecting…", NativeCallFlow.statusText(sc, null, link, "Keiko Dey", present, false, false));
+        }
+        assertEquals("Waiting for Keiko…", NativeCallFlow.statusText(NativeCallFlow.Screen.ANSWERING, null, false, "Keiko Dey", false, false, false));
+        assertEquals("Waiting for Keiko…", NativeCallFlow.statusText(NativeCallFlow.Screen.CONNECTING, null, false, "Keiko Dey", false, false, false));
+        assertEquals("Waiting for Keiko…", NativeCallFlow.statusText(NativeCallFlow.Screen.JOINING, null, false, "Keiko Dey", false, false, false));
+        assertEquals("Ringing…", NativeCallFlow.statusText(NativeCallFlow.Screen.RINGING, null, false, "Keiko Dey", false, false, false));
+        for (NativeCallFlow.Screen sc : new NativeCallFlow.Screen[]{NativeCallFlow.Screen.RINGING, NativeCallFlow.Screen.ANSWERING, NativeCallFlow.Screen.JOINING, NativeCallFlow.Screen.CONNECTING, NativeCallFlow.Screen.ACTIVE})
+            assertTrue(sc.name(), NativeCallFlow.inRoomUi(sc));
+        assertFalse(NativeCallFlow.inRoomUi(NativeCallFlow.Screen.ENDED));
+        assertFalse(NativeCallFlow.inRoomUi(NativeCallFlow.Screen.FAILED));
+        assertFalse(NativeCallFlow.inRoomUi(null));
+    }
+
     @Test public void webToneColours() {
         assertEquals(NativeCallFlow.Tone.INITIATING, NativeCallFlow.tone(NativeCallFlow.Screen.RINGING));
         assertEquals(NativeCallFlow.Tone.INITIATING, NativeCallFlow.tone(NativeCallFlow.Screen.CONNECTING));
@@ -53,7 +70,7 @@ public class NativeCallFlowTest {
         assertEquals(NativeCallFlow.Tone.FAILED, NativeCallFlow.tone(NativeCallFlow.Screen.FAILED));
         assertEquals(NativeCallFlow.Tone.ENDED, NativeCallFlow.tone(NativeCallFlow.Screen.ENDED));
         assertEquals(0xFF4338CA, NativeCallFlow.Tone.INITIATING.getFrom());
-        assertEquals(1100L, NativeCallFlow.pulseMs(NativeCallFlow.Screen.CONNECTING));
+        assertEquals(0L, NativeCallFlow.pulseMs(NativeCallFlow.Screen.CONNECTING));
         assertEquals(0L, NativeCallFlow.pulseMs(NativeCallFlow.Screen.ACTIVE));
     }
 

@@ -194,6 +194,53 @@ class NativeCallScreenRenderTest {
      * backdrop (the app under the call screen never shows through), with only the self-view PiP left transparent
      * onto its renderer. Mine off + theirs on: the camera-off self tile, not an empty / black surface.
      */
+    /**
+     * Must-pass (Donny 12:54 MST Nov 29): no standalone "Connecting…" screen on any of the three entry paths — the DM
+     * header video call (caller ringing, callee accepted), the ➕ middle link and the shared link — and every one lands
+     * in the in-room UI: self-view slot, minimize, in-room words. Server lifecycle unchanged (display only).
+     */
+    @Test fun everyEntryPathLandsInRoomUi() {
+        val act = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val root = FrameLayout(act); act.setContentView(root)
+        root.addView(hallway(act), FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        val s = NativeCallScreen(act, root, object : NativeCallScreen.Actions {
+            override fun pageCall(detailJson: String): Boolean = true
+            override fun speaker(on: Boolean) {}
+            override fun camera(on: Boolean, facing: String, done: (Boolean) -> Unit) { done(true) }
+        })
+        fun inRoom(tag: String) {
+            val t = texts(root)
+            assertTrue("$tag: never Connecting…: $t", !t.contains("Connecting…"))
+            assertTrue("$tag: self-view slot in the room", findDesc(root, "Self view, camera off")?.let { isShown(it) } == true || findDesc(root, "Self view")?.let { isShown(it) } == true)
+            assertTrue("$tag: minimize (in-room chrome)", findDesc(root, "Minimize call")?.let { isShown(it) } == true)
+            assertTrue("$tag: End call", t.contains("End call"))
+        }
+        // (1) DM header video button, caller: ringing -> answering -> connecting -> in_room
+        s.onPageCall("call:outgoing", JSONObject().put("callId", "H1").put("name", "Keiko Dey").put("video", true).put("photo", fixturePhoto(act)))
+        idlePhoto()
+        for (st in listOf("ringing", "answering", "connecting")) { lc(s, "H1", st, viaPage = st == "ringing"); inRoom("header caller $st") }
+        assertTrue(texts(root).contains("Waiting for Keiko…"))
+        lc(s, "H1", "terminal", "completed")
+        org.robolectric.shadows.ShadowLooper.idleMainLooper(1900, java.util.concurrent.TimeUnit.MILLISECONDS)
+        // (1b) header video, callee after the banner's Accept: answering -> connecting
+        s.onPageCall("call:answering", JSONObject().put("callId", "H2").put("name", "Keiko Dey").put("video", true).put("photo", fixturePhoto(act)))
+        idlePhoto()
+        for (st in listOf("answering", "connecting")) { lc(s, "H2", st, viaPage = false); inRoom("header callee $st") }
+        lc(s, "H2", "terminal", "completed")
+        org.robolectric.shadows.ShadowLooper.idleMainLooper(1900, java.util.concurrent.TimeUnit.MILLISECONDS)
+        // (2) ➕ middle link and (3) shared link: the link door joining_url -> connecting, before and after the leg is up
+        for (id in listOf("M1", "S1")) {
+            s.onPageCall("call:answering", JSONObject().put("callId", id).put("name", "Keiko Dey").put("video", true).put("photo", fixturePhoto(act)).put("link", true))
+            idlePhoto()
+            lc(s, id, "joining_url", viaPage = false); inRoom("$id joining")
+            lc(s, id, "connecting", viaPage = false); inRoom("$id connecting")
+            NativeCallScreen.onNativeMediaFlowing(id); inRoom("$id leg up")
+            assertTrue(texts(root).contains("Waiting for Keiko…"))
+            lc(s, id, "terminal", "completed")
+            org.robolectric.shadows.ShadowLooper.idleMainLooper(1900, java.util.concurrent.TimeUnit.MILLISECONDS)
+        }
+    }
+
     @Test fun stageParity() {
         val act = Robolectric.buildActivity(Activity::class.java).setup().get()
         val root = FrameLayout(act); act.setContentView(root)
@@ -302,7 +349,7 @@ class NativeCallScreenRenderTest {
         assertTrue(t.toString(), t.containsAll(listOf("Ada Lovelace", "Ringing…", "Speaker", "Mute", "End call")))
         assertTrue("pre-answer card (57, iOS 133 parity): Speaker / Mute / End call, no Cancel / Video / Flip / Camera: $t", t.none { it in listOf("Cancel", "Phone", "Video", "Flip", "Camera") })
         assertTrue("pre-answer Speaker/Mute disabled until this phone's olcall leg is up", !enabled(root, "Speaker") && !enabled(root, "Mute") && enabled(root, "End call"))
-        assertTrue("no minimize before answer", findDesc(root, "Minimize call")?.let { isShown(it) } != true)
+        assertTrue("in the room from the first tap (Donny 12:54): minimize is there while ringing", findDesc(root, "Minimize call")?.let { isShown(it) } == true)
         assertTrue("profile photo is painted (initials only as a fallback)", hasPhoto(root))
         assertTrue("avatar is a 112dp circle (transparent corners, not a squircle)", circlePhoto(root))
         assertTrue("online presence dot on the calling avatar", findDesc(root, "online") != null)
@@ -312,16 +359,16 @@ class NativeCallScreenRenderTest {
         // legacy page messages no longer move the screen (new path supersedes the old one)
         for (old in listOf("call:ringing", "call:answered", "call:connected", "call:mediaFlowing", "call:ended")) s.onPageCall(old, JSONObject().put("callId", "t1"))
         assertTrue("legacy page messages are ignored", texts(root).contains("Ringing…"))
-        // server: answered -> Answering ("Connecting…", fast pulse), no timer
+        // server: answered -> Answering: in-room "Waiting for Ada…", no pulse, no timer (no standalone Connecting screen)
         lc(s, "t1", "answering")
         t = texts(root); assertBlurred(snap(root, "2a-answering"), "answering")
-        assertTrue("answering -> Connecting…, no timer: $t", t.contains("Connecting…") && t.contains("End call") && !t.contains("0:00"))
+        assertTrue("answering -> Waiting for Ada…, never Connecting…, no timer: $t", t.contains("Waiting for Ada…") && !t.contains("Connecting…") && t.contains("End call") && !t.contains("0:00"))
         assertEquals("answering avatar does not move", avTop, avatarTop(root))
         // server: connecting (via the olcall leg socket, not the page)
         lc(s, "t1", "connecting", viaPage = false)
         t = texts(root); snap(root, "2b-connecting")
-        assertTrue("connecting -> Connecting…: $t", t.contains("Connecting…") && !t.contains("0:00"))
-        assertEquals("connecting pulse is the fast 1.1 s ring", 1100L, s.pulseForTest)
+        assertTrue("connecting -> Waiting for Ada…: $t", t.contains("Waiting for Ada…") && !t.contains("Connecting…") && !t.contains("0:00"))
+        assertEquals("in-room connecting does not pulse like a pre-room card", 0L, s.pulseForTest)
         // this phone's leg up: Speaker / Mute enable, still not active until the server says in_room
         NativeCallScreen.onNativeMediaFlowing("t1")
         assertTrue("leg up alone does not start the timer", !texts(root).contains("0:00"))
@@ -413,19 +460,19 @@ class NativeCallScreenRenderTest {
         idlePhoto()
         lc(s, "t3", "answering"); lc(s, "t3", "connecting", viaPage = false)
         t = texts(root); assertBlurred(snap(root, "2-connecting"), "connecting")
-        assertTrue("connecting: Connecting… + Speaker / Mute / End call: $t", t.contains("Connecting…") && t.containsAll(listOf("Speaker", "Mute", "End call")) && !t.contains("Cancel"))
+        assertTrue("callee connecting: in-room Waiting for Ada… + Speaker / Mute / End call: $t", t.contains("Waiting for Ada…") && !t.contains("Connecting…") && t.containsAll(listOf("Speaker", "Mute", "End call")) && !t.contains("Cancel"))
         assertEquals("connecting avatar matches calling", avTop, avatarTop(root))
         lc(s, "t3", "in_room", viaPage = false)
         assertTrue("callee goes active on in_room", texts(root).any { Regex("^\\d+:\\d\\d$").matches(it) })
         lc(s, "t3", "connecting") // server leg reset back to connecting (seq-newer) is shown as is
-        assertTrue("server reset back to connecting is shown", texts(root).contains("Connecting…"))
+        assertTrue("server reset back to connecting is shown (in-room words)", texts(root).contains("Waiting for Ada…"))
         lc(s, "t3", "terminal", "disconnected")
         org.robolectric.shadows.ShadowLooper.idleMainLooper(1900, java.util.concurrent.TimeUnit.MILLISECONDS)
 
         for ((cid, reason, text) in listOf(Triple("t4", "declined", "Declined"), Triple("t5", "missed", "No answer"), Triple("t6", "expired", "Link expired"))) {
             s.onPageCall("call:outgoing", JSONObject().put("callId", cid).put("name", "Ada Lovelace").put("video", false).put("photo", photo))
             idlePhoto(); lc(s, cid, if (cid == "t6") "joining_url" else "ringing")
-            if (cid == "t6") assertTrue("link door: Joining…", texts(root).contains("Joining…"))
+            if (cid == "t6") assertTrue("link door: in-room Waiting for Ada…, never Connecting…", texts(root).contains("Waiting for Ada…") && !texts(root).contains("Connecting…"))
             lc(s, cid, "terminal", reason)
             assertTrue("$reason end card says $text: ${texts(root)}", texts(root).contains(text))
             snap(root, "9-$reason")
