@@ -153,8 +153,20 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
         when (type) {
             "call:incoming" -> if (id.isNotEmpty()) { incoming = id to m.optString("name", ""); incomingPhoto = id to m.optString("photo", ""); if (CallPresence.hasField(m)) incomingPresence = id to CallPresence.fromMessage(m) }
             "call:outgoing" -> if (id.isNotEmpty() && callId != id) { link = false; begin(id, m.optString("name", ""), m.optBoolean("video"), m.optString("photo", ""), if (CallPresence.hasField(m)) CallPresence.fromMessage(m) else null) }
-            "call:answering" -> if (id.isNotEmpty() && callId != id) { link = m.optBoolean("link", false); begin(id, m.optString("name", "").ifEmpty { incoming?.takeIf { it.first == id }?.second.orEmpty() }, m.optBoolean("video"), m.optString("photo", "").ifEmpty { incomingPhoto?.takeIf { it.first == id }?.second.orEmpty() }, if (CallPresence.hasField(m)) CallPresence.fromMessage(m) else incomingPresence?.takeIf { it.first == id }?.second); if (m.optBoolean("link", false)) { link = true; render() } }
+            "call:answering" -> if (id.isNotEmpty() && callId != id) { link = m.optBoolean("link", false); begin(id, m.optString("name", "").ifEmpty { incoming?.takeIf { it.first == id }?.second.orEmpty() }, m.optBoolean("video"), m.optString("photo", "").ifEmpty { incomingPhoto?.takeIf { it.first == id }?.second.orEmpty() }, if (CallPresence.hasField(m)) CallPresence.fromMessage(m) else incomingPresence?.takeIf { it.first == id }?.second); if (m.optBoolean("link", false)) { link = true; if (m.optBoolean("ring", false) && callId == id) ringOut = NativeCallFlow.RingOut.PENDING; render() } }
             "call:lifecycle" -> OlCallLifecycle.parse(m.optJSONObject("lifecycle"))?.let { onServerLifecycle(it) }
+            "call:ringOut" -> if (view != null && id == callId && ringOut != null) {
+                val st = m.optString("state", "")
+                NativeCallFlow.ringOutEndText(st, name.text?.toString().orEmpty())?.let { ringOutEnd = it } ?: run { ringOut = NativeCallFlow.ringOutPhase(st, ringOut) }
+                render()
+            }
+            "call:ended" -> if (view != null && id == callId && ringOut != null) {
+                // The banner's own end words; the server's terminal frame (or this bounded linger) removes it.
+                val endWords = NativeCallFlow.ringOutEndText(m.optString("reason", ""), name.text?.toString().orEmpty()) ?: ringOutEnd
+                ui.removeCallbacks(endLinger)
+                if (endWords == null) ui.post(endLinger) // caller cancel: the banner just goes away (FaceTime)
+                else { ringOutEnd = endWords; ringOutEnded = true; render(); ui.postDelayed(endLinger, 1800) }
+            }
             "call:peer" -> onPeerPresence(id, m.optBoolean("online"), m.optBoolean("left"))
             "call:muted" -> { muted = m.optBoolean("muted"); render() }
             "call:audioRoute" -> if (m.has("speaker")) { speakerOn = m.optBoolean("speaker"); render() }
@@ -191,6 +203,11 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
     }
     /** Durable-room entry: any ring is a separate invitation overlay. Alone with this leg up reads "Waiting for <name>…". */
     private var link = false
+    /** DM header video caller (NativeCallFlow.RingOut): the drop-down banner instead of the call screen until in_room. */
+    private var ringOut: NativeCallFlow.RingOut? = null
+    private var ringOutEnd: String? = null
+    private var ringOutEnded = false
+    private val ringOutBanner get() = NativeCallFlow.ringOutBanner(ringOut, state, failed)
     /** The other person's camera is on (their video is the big tile); off = their avatar tile. */
     private var remoteOn = false
     private var peerPresent = false
@@ -214,7 +231,7 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
             null -> Unit
             NativeCallFlow.Screen.FAILED -> showFailed(CallPresence.FAIL_MSG)
             NativeCallFlow.Screen.ENDED -> showEndCard(l.reason)
-            NativeCallFlow.Screen.ACTIVE -> { set(sc); if (hidden) { hidden = false; view?.visibility = View.VISIBLE } }
+            NativeCallFlow.Screen.ACTIVE -> { ringOut = null; ringOutEnd = null; set(sc); if (hidden) { hidden = false; view?.visibility = View.VISIBLE } }
             else -> set(sc)
         }
     }
@@ -280,7 +297,7 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
         ui.postDelayed(endLinger, 1800) // web engine.ts:93 ENDED_LINGER_MS
     }
 
-    private fun dismiss() { ui.removeCallbacks(endLinger); endedCard = false; ui.removeCallbacks(tick); ui.removeCallbacks(hideCtl); ui.removeCallbacks(presenceTick); ui.removeCallbacks(quickPeek); view?.let { root.removeView(it) }; view = null; state = null; lifecycle = null; endedReason = null; callId = null; hidden = false; establishedAt = 0L; nativeVideo = false; minimized = false; failed = false; failedText = null; link = false; remoteOn = false; peerPresent = false; peerLeft = false; remoteFrame = false }
+    private fun dismiss() { ui.removeCallbacks(endLinger); endedCard = false; ui.removeCallbacks(tick); ui.removeCallbacks(hideCtl); ui.removeCallbacks(presenceTick); ui.removeCallbacks(quickPeek); view?.let { root.removeView(it) }; view = null; state = null; lifecycle = null; endedReason = null; callId = null; hidden = false; establishedAt = 0L; nativeVideo = false; minimized = false; failed = false; failedText = null; link = false; remoteOn = false; peerPresent = false; peerLeft = false; remoteFrame = false; ringOut = null; ringOutEnd = null; ringOutEnded = false }
 
     private fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), act.resources.displayMetrics).toInt()
 
@@ -486,6 +503,7 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
         again.set("Call again", R.drawable.ol_call_phone)
         retryRow.addView(cancel.box); retryRow.addView(again.box)
         v.addView(retryRow, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { bottomMargin = dp(CallChrome.ROW_BOTTOM) })
+        buildRingOutBanner(v)
         miniBar = LinearLayout(act).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -614,6 +632,21 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
     private fun applyChrome(v: ViewGroup) {
         val incomingOrEnded = state == NativeCallFlow.Screen.ENDED || failed
         val lp = v.layoutParams as? FrameLayout.LayoutParams
+        if (ringOutBanner) {
+            // Caller banner over the chat: only the pill; the page stays visible and touchable; tiles hidden (engine runs).
+            for (i in 0 until v.childCount) { val c = v.getChildAt(i); c.visibility = if (c === outBanner) View.VISIBLE else View.GONE }
+            v.setBackgroundColor(Color.TRANSPARENT)
+            v.isClickable = false
+            v.isFocusable = false
+            (v as? StageBackdrop)?.hole = null
+            if (lp != null) { lp.width = FrameLayout.LayoutParams.MATCH_PARENT; lp.height = FrameLayout.LayoutParams.WRAP_CONTENT; lp.gravity = Gravity.TOP; v.layoutParams = lp }
+            outName.text = name.text
+            outStatus.text = NativeCallFlow.ringOutStatus(ringOut, state, endedReason ?: lifecycle?.reason, ringOutEnd)
+            outEnd.visibility = if (state == NativeCallFlow.Screen.ENDED || ringOutEnded) View.GONE else View.VISIBLE
+            if (photoView.alpha >= 1f && photoView.drawable != null) { outPhoto.setImageDrawable(photoView.drawable); outPhoto.alpha = 1f } else { outPhoto.alpha = 0f; outInitials.text = initials(name.text?.toString().orEmpty()) }
+            NativeCallVideo.show(false)
+            return
+        }
         if (minimized && !incomingOrEnded) {
             // First UI MiniBar: only the green bar, over the real app — no blank full-screen stage.
             miniBar.visibility = View.VISIBLE
@@ -646,7 +679,7 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
         v.setBackgroundColor(if (stageOn) Color.TRANSPARENT else 0xFF0B1220.toInt())
         for (i in 0 until v.childCount) {
             val c = v.getChildAt(i)
-            c.visibility = if (c === miniBar) View.GONE else View.VISIBLE
+            c.visibility = if (c === miniBar || c === outBanner) View.GONE else View.VISIBLE
         }
         val stage = stageOn
         bg.visibility = if (stage && !avatarTile) View.GONE else View.VISIBLE
@@ -793,6 +826,48 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
     }
 
     val showing: Boolean get() = view != null && !hidden
+    /** The caller's drop-down banner is what is on screen (tests / MainActivity): no call screen behind it. */
+    val ringOutBannerShowing: Boolean get() = view != null && ringOutBanner
+
+    private lateinit var outBanner: LinearLayout
+    private lateinit var outName: TextView
+    private lateinit var outStatus: TextView
+    private lateinit var outInitials: TextView
+    private lateinit var outPhoto: android.widget.ImageView
+    private lateinit var outEnd: FrameLayout
+
+    /** Same pill as the iOS incoming banner (IncomingCallScreen.swift): #1C1C1E at 72%, 18dp corners, 48dp avatar,
+     *  16sp semibold name, 12sp white/65 status, 40dp round red End (FaceTime order: the decline/end disc). */
+    private fun buildRingOutBanner(v: FrameLayout) {
+        val pill = LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = GradientDrawable().apply { setColor(0xB81C1C1E.toInt()); cornerRadius = dp(18).toFloat() }
+            elevation = dp(10).toFloat(); isClickable = true
+            contentDescription = "outgoing-call"
+            visibility = View.GONE
+        }
+        val av = FrameLayout(act).apply { background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFF6366F1.toInt()) }; clipToOutline = true; outlineProvider = android.view.ViewOutlineProvider.BACKGROUND }
+        outInitials = TextView(act).apply { setTextColor(Color.WHITE); textSize = 17f; typeface = CallChrome.semibold(); gravity = Gravity.CENTER }
+        outPhoto = android.widget.ImageView(act).apply { scaleType = android.widget.ImageView.ScaleType.CENTER_CROP; alpha = 0f }
+        av.addView(outInitials, FrameLayout.LayoutParams(-1, -1)); av.addView(outPhoto, FrameLayout.LayoutParams(-1, -1))
+        pill.addView(av, LinearLayout.LayoutParams(dp(48), dp(48)))
+        val texts = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
+        outName = TextView(act).apply { setTextColor(Color.WHITE); textSize = 16f; typeface = CallChrome.semibold(); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+        outStatus = TextView(act).apply { setTextColor(0xA6FFFFFF.toInt()); textSize = 12f; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+        texts.addView(outName); texts.addView(outStatus, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) })
+        pill.addView(texts, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(10); marginEnd = dp(10) })
+        outEnd = FrameLayout(act).apply {
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFFEF4444.toInt()) }
+            contentDescription = "End call"
+            setOnClickListener { actions.pageCall(JSONObject().put("type", "call:hangup").put("callId", callId ?: "").toString()) }
+        }
+        outEnd.addView(android.widget.ImageView(act).apply { setImageResource(R.drawable.ol_call_end); setColorFilter(Color.WHITE) }, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
+        pill.addView(outEnd, LinearLayout.LayoutParams(dp(40), dp(40)))
+        val statusBar = act.resources.getIdentifier("status_bar_height", "dimen", "android").let { if (it > 0) act.resources.getDimensionPixelSize(it) else 0 }
+        v.addView(pill, FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply { leftMargin = dp(12); rightMargin = dp(12); topMargin = statusBar + dp(8); bottomMargin = dp(8) })
+        outBanner = pill
+    }
 }
 
 /** Call stage backdrop; [hole] is cleared to transparent so the self-view SurfaceView under the window shows there. */

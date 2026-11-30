@@ -31,6 +31,42 @@ object NativeCallFlow {
         Screen.ENDED, Screen.FAILED, null -> false
     }
 
+    /**
+     * Caller banner (Donny t6315u/t6316u/t6317u, Nov 29 2026, after the IPA 149 phone test): the DM header VIDEO caller
+     * gets the same FaceTime-style drop-down banner the callee gets, over whatever screen they are on, while this leg
+     * waits silently in the pre-seeded room. No call screen and no "Connecting…" until the server says in_room (both
+     * legs up, olcall legTransport); then straight into the Meet-style room. Display only: the server FSM is unchanged.
+     * The page marks the header tap (call:answering ring:true) and reports the ring (call:ringOut). ➕ / shared-link
+     * joins never carry ring:true and keep the room UI from the first frame.
+     */
+    enum class RingOut { PENDING, RINGING, ACCEPTED }
+
+    /** call:ringOut state -> phase; null = no banner (none / cancelled: the plain room). Outcomes are handled by [ringOutEndText]. */
+    @JvmStatic fun ringOutPhase(wire: String, current: RingOut?): RingOut? = when (wire) {
+        "ringing" -> RingOut.RINGING
+        "accepted" -> RingOut.ACCEPTED
+        "none", "cancelled" -> null
+        else -> current
+    }
+
+    /** The banner replaces the call screen until in_room. A failure still gets the full failure screen (Call again). */
+    @JvmStatic fun ringOutBanner(ringOut: RingOut?, s: Screen?, failed: Boolean): Boolean =
+        ringOut != null && !failed && s != Screen.ACTIVE
+
+    @JvmStatic fun ringOutEndText(wire: String, peer: String): String? = when (wire) {
+        "missed" -> "No answer"
+        "declined" -> "${firstName(peer).let { if (it == "them") "They" else it }} declined"
+        else -> null
+    }
+
+    /** Banner subtitle: "Ringing…" until Accept, "Joining…" until in_room, then the ring's end words if it ended. */
+    @JvmStatic fun ringOutStatus(ringOut: RingOut?, s: Screen?, reason: Reason?, endText: String?): String = when {
+        endText != null -> endText
+        s == Screen.ENDED -> endedText(reason)
+        ringOut == RingOut.ACCEPTED -> "Joining…"
+        else -> "Ringing…"
+    }
+
     /** BaoTime state colours, same values as web calls.module.css tint_*. */
     enum class Tone(val from: Int, val to: Int) {
         INITIATING(0xFF4338CA.toInt(), 0xFF7C3AED.toInt()),
