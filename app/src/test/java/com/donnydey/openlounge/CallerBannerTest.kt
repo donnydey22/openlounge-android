@@ -92,7 +92,7 @@ class CallerBannerTest {
         val t = texts(root)
         assertFalse("room: never Connecting $t", t.any { it.contains("Connecting") })
         assertTrue("in_room: Meet-style room row $t", t.contains("End call") && t.contains("Mute"))
-        assertTrue("in_room: minimize", desc(root, "Minimize call")?.let { shown(it) } == true)
+        assertTrue("in_room: no minimize (t6333u)", desc(root, "Minimize call") == null)
         lc("CB1", "terminal", "completed"); ShadowLooper.idleMainLooper(1900, TimeUnit.MILLISECONDS)
     }
 
@@ -156,7 +156,7 @@ class CallerBannerTest {
             s.onPageCall("call:answering", JSONObject().put("callId", id).put("name", "Keiko 🦋").put("video", true).put("link", true))
             lc(id, "joining_url"); lc(id, "connecting")
             assertFalse("$id: no banner", s.ringOutBannerShowing)
-            assertTrue("$id: room UI", texts(root).contains("End call") && desc(root, "Minimize call")?.let { shown(it) } == true)
+            assertTrue("$id: room UI", texts(root).contains("End call") && desc(root, "Minimize call") == null)
             lc(id, "terminal", "completed"); ShadowLooper.idleMainLooper(1900, TimeUnit.MILLISECONDS)
         }
     }

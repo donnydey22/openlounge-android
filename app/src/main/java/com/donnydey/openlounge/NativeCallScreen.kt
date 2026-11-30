@@ -113,8 +113,6 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
         fun peekCallPhoto(done: (String?) -> Unit) { done(null) }
         /** Read-only peek of the page call-screen display name (the person's current profile name). */
         fun peekCallName(done: (String?) -> Unit) { done(null) }
-        /** When minimized from a host with no WebView, bring the real app forward. No hang-up. */
-        fun revealAppWhenMinimized() {}
     }
 
 
@@ -281,7 +279,6 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
     private fun showFailed(text: String) {
         failed = true
         failedText = text
-        minimized = false
         nativeVideo = false
         hidden = false
         ui.removeCallbacks(tick)
@@ -297,7 +294,7 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
         if (view == null) return
         endedReason = reason
         endedSecs = if (establishedAt > 0L) (SystemClock.elapsedRealtime() - establishedAt) / 1000 else -1L
-        endedCard = true; minimized = false; nativeVideo = false; hidden = false
+        endedCard = true; nativeVideo = false; hidden = false
         ui.removeCallbacks(tick)
         state = NativeCallFlow.Screen.ENDED
         view?.visibility = View.VISIBLE
@@ -305,7 +302,7 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
         ui.postDelayed(endLinger, 1800) // web engine.ts:93 ENDED_LINGER_MS
     }
 
-    private fun dismiss() { ui.removeCallbacks(endLinger); ui.removeCallbacks(ringOutRelease); endedCard = false; ui.removeCallbacks(tick); ui.removeCallbacks(hideCtl); ui.removeCallbacks(presenceTick); ui.removeCallbacks(quickPeek); view?.let { root.removeView(it) }; view = null; state = null; lifecycle = null; endedReason = null; callId = null; hidden = false; establishedAt = 0L; nativeVideo = false; minimized = false; failed = false; failedText = null; link = false; remoteOn = false; peerPresent = false; peerLeft = false; remoteFrame = false; ringOut = null; ringOutEnd = null; ringOutEnded = false }
+    private fun dismiss() { ui.removeCallbacks(endLinger); ui.removeCallbacks(ringOutRelease); endedCard = false; ui.removeCallbacks(tick); ui.removeCallbacks(hideCtl); ui.removeCallbacks(presenceTick); ui.removeCallbacks(quickPeek); view?.let { root.removeView(it) }; view = null; state = null; lifecycle = null; endedReason = null; callId = null; hidden = false; establishedAt = 0L; nativeVideo = false; failed = false; failedText = null; link = false; remoteOn = false; peerPresent = false; peerLeft = false; remoteFrame = false; ringOut = null; ringOutEnd = null; ringOutEnded = false }
 
     private fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), act.resources.displayMetrics).toInt()
 
@@ -477,14 +474,7 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
         row.addView(bFirst.box); row.addView(bFlip.box); row.addView(bVid.box); row.addView(bMic.box); row.addView(end.box)
         v.addView(row, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { bottomMargin = dp(CallChrome.ROW_BOTTOM) })
         this.row = row
-        // minimize (chevron, first UI) — UI-only: collapses to the green top bar; does not hang up
-        minBtn = FrameLayout(act).apply {
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x1AFFFFFF) }
-            setOnClickListener { setMinimized(true) }
-            contentDescription = "Minimize call"
-        }
-        minBtn.addView(android.widget.ImageView(act).apply { setImageResource(R.drawable.ol_call_chevron_down); setColorFilter(Color.WHITE) }, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
-        v.addView(minBtn, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.TOP or Gravity.START).apply { topMargin = dp(8); leftMargin = dp(12) })
+        // Donny t6333u: no minimize chevron and no green in-call bar; the room screen stays until End call.
         closeBtn = FrameLayout(act).apply {
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x1AFFFFFF) }
             setOnClickListener { dismiss() }
@@ -512,21 +502,6 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
         retryRow.addView(cancel.box); retryRow.addView(again.box)
         v.addView(retryRow, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { bottomMargin = dp(CallChrome.ROW_BOTTOM) })
         buildRingOutBanner(v)
-        miniBar = LinearLayout(act).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(0xFF10B981.toInt())
-            visibility = View.GONE
-            setOnClickListener { setMinimized(false) }
-        }
-        miniDot = View(act).apply { background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE) } }
-        miniLabel = TextView(act).apply {
-            setTextColor(Color.WHITE); textSize = 13f; typeface = CallChrome.semibold()
-            gravity = Gravity.CENTER; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
-        }
-        miniBar.addView(miniDot, LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(8) })
-        miniBar.addView(miniLabel, LinearLayout.LayoutParams(-2, -2))
-        v.addView(miniBar, FrameLayout.LayoutParams(-1, dp(28), Gravity.TOP))
         v.setOnClickListener { if (nativeVideo) pokeControls() }
         root.addView(v, FrameLayout.LayoutParams(-1, -1)); view = v
     }
@@ -607,28 +582,14 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
         pipCorner = CallPip.snap(cx, cy, vx, vy, v.width.toFloat(), v.height.toFloat(), pipInsets()); placePip(false)
     }
     internal val pipCornerForTest get() = pipCorner
-    private lateinit var minBtn: FrameLayout
     private lateinit var closeBtn: FrameLayout
     private lateinit var failBanner: TextView
     private lateinit var retryRow: LinearLayout
     @get:androidx.annotation.VisibleForTesting internal val tintForTest: String? get() = if (view == null) null else tint.tag as? String
     @get:androidx.annotation.VisibleForTesting internal val pulseForTest: Long get() = if (failed) 0L else NativeCallFlow.pulseMs(state)
     private lateinit var tint: View
-    private lateinit var miniBar: LinearLayout
-    private lateinit var miniDot: View
-    private lateinit var miniLabel: TextView
-    private var minimized = false
     private var showCtl = true
     private val hideCtl = Runnable { showCtl = false; view?.let { applyChrome(it) } }
-
-    fun setMinimized(on: Boolean) {
-        minimized = on
-        if (on) {
-            showCtl = true
-            actions.revealAppWhenMinimized()
-        }
-        view?.let { applyChrome(it) }
-    }
 
     private fun pokeControls() {
         showCtl = true
@@ -638,7 +599,6 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
     }
 
     private fun applyChrome(v: ViewGroup) {
-        val incomingOrEnded = state == NativeCallFlow.Screen.ENDED || failed
         val lp = v.layoutParams as? FrameLayout.LayoutParams
         if (ringOutBanner) {
             // Caller banner over the chat: only the pill; the page stays visible and touchable; tiles hidden (engine runs).
@@ -655,28 +615,6 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
             NativeCallVideo.show(false)
             return
         }
-        if (minimized && !incomingOrEnded) {
-            // First UI MiniBar: only the green bar, over the real app — no blank full-screen stage.
-            miniBar.visibility = View.VISIBLE
-            miniLabel.text = "${name.text}  ${status.text}  · Tap to return"
-            for (i in 0 until v.childCount) {
-                val c = v.getChildAt(i)
-                c.visibility = if (c === miniBar) View.VISIBLE else View.GONE
-            }
-            v.setBackgroundColor(Color.TRANSPARENT)
-            v.isClickable = false
-            v.isFocusable = false
-            if (lp != null) {
-                lp.width = FrameLayout.LayoutParams.MATCH_PARENT
-                lp.height = dp(28)
-                lp.gravity = Gravity.TOP
-                v.layoutParams = lp
-            }
-            // Hide tiles only (engine keeps running).
-            NativeCallVideo.show(false)
-            pulseMiniDot()
-            return
-        }
         if (lp != null) {
             lp.width = FrameLayout.LayoutParams.MATCH_PARENT
             lp.height = FrameLayout.LayoutParams.MATCH_PARENT
@@ -687,7 +625,7 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
         v.setBackgroundColor(if (stageOn) Color.TRANSPARENT else 0xFF0B1220.toInt())
         for (i in 0 until v.childCount) {
             val c = v.getChildAt(i)
-            c.visibility = if (c === miniBar || c === outBanner) View.GONE else View.VISIBLE
+            c.visibility = if (c === outBanner) View.GONE else View.VISIBLE
         }
         val stage = stageOn
         bg.visibility = if (stage && !avatarTile) View.GONE else View.VISIBLE
@@ -698,7 +636,6 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
         if (stage || selfSlot) placePip(false)
         selfView(stage)
         row.visibility = if (hide || failed || endedCard) View.GONE else View.VISIBLE
-        minBtn.visibility = if (hide || incomingOrEnded || !inRoomUi) View.GONE else View.VISIBLE
         closeBtn.visibility = if (failed || endedCard) View.VISIBLE else View.GONE
         retryRow.visibility = if (failed && !hide) View.VISIBLE else View.GONE
         failBanner.visibility = if (failed) View.VISIBLE else View.GONE
@@ -711,12 +648,6 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
         }
     }
 
-    private fun pulseMiniDot() {
-        if (miniBar.visibility != View.VISIBLE) return
-        miniDot.animate().alpha(0.35f).setDuration(600).withEndAction {
-            miniDot.animate().alpha(1f).setDuration(600).withEndAction { pulseMiniDot() }.start()
-        }.start()
-    }
 
     private fun render() {
         val v = view ?: return

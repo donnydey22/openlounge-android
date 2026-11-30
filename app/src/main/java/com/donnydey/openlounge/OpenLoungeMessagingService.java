@@ -48,15 +48,6 @@ public class OpenLoungeMessagingService extends FirebaseMessagingService {
             CallNotifications.cancel(this, d.get("callId"), d.get("invitationId"));
             return;
         }
-        if ("call_joined".equals(type)) {
-            // Meet-style link entry: an ordinary, tappable alert only. Never PushWake, CallNotifications,
-            // IncomingCallActivity, ConnectionService, a full-screen intent, or the call channel.
-            String title = d.get("title");
-            if (title == null) return;
-            String tag = d.containsKey("tag") ? d.get("tag") : "call-joined";
-            show(this, "social", tag, title, d.get("body") == null ? "" : d.get("body"), d.get("url"), AppBadge.parse(d.get("badge")));
-            return;
-        }
         String tag = d.containsKey("tag") ? d.get("tag") : "openlounge";
         int badge = AppBadge.parse(d.get("badge"));
         if (badge >= 0) AppBadge.set(this, badge);

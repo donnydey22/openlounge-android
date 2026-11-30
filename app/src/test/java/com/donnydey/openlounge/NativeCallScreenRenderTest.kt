@@ -212,7 +212,7 @@ class NativeCallScreenRenderTest {
             val t = texts(root)
             assertTrue("$tag: never Connecting…: $t", !t.contains("Connecting…"))
             assertTrue("$tag: self-view slot in the room", findDesc(root, "Self view, camera off")?.let { isShown(it) } == true || findDesc(root, "Self view")?.let { isShown(it) } == true)
-            assertTrue("$tag: minimize (in-room chrome)", findDesc(root, "Minimize call")?.let { isShown(it) } == true)
+            assertTrue("$tag: no minimize / green bar (t6333u)", findDesc(root, "Minimize call") == null)
             assertTrue("$tag: End call", t.contains("End call"))
         }
         // (1) DM header video button, caller: ringing -> answering -> connecting -> in_room
@@ -349,7 +349,7 @@ class NativeCallScreenRenderTest {
         assertTrue(t.toString(), t.containsAll(listOf("Ada Lovelace", "Ringing…", "Speaker", "Mute", "End call")))
         assertTrue("pre-answer card (57, iOS 133 parity): Speaker / Mute / End call, no Cancel / Video / Flip / Camera: $t", t.none { it in listOf("Cancel", "Phone", "Video", "Flip", "Camera") })
         assertTrue("pre-answer Speaker/Mute disabled until this phone's olcall leg is up", !enabled(root, "Speaker") && !enabled(root, "Mute") && enabled(root, "End call"))
-        assertTrue("in the room from the first tap (Donny 12:54): minimize is there while ringing", findDesc(root, "Minimize call")?.let { isShown(it) } == true)
+        assertTrue("in the room from the first tap: no minimize chevron (t6333u)", findDesc(root, "Minimize call") == null)
         assertTrue("profile photo is painted (initials only as a fallback)", hasPhoto(root))
         assertTrue("avatar is a 112dp circle (transparent corners, not a squircle)", circlePhoto(root))
         assertTrue("online presence dot on the calling avatar", findDesc(root, "online") != null)
@@ -389,18 +389,10 @@ class NativeCallScreenRenderTest {
         t = texts(root); snap(root, "3-active"); assertTrue(t.toString(), t.any { Regex("^\\d+:\\d\\d$").matches(it) })
         findClickable(root, "Speaker")!!.performClick(); t = texts(root); assertTrue(t.contains("Speaker")); assertBlurred(snap(root, "4-speaker"), "in-call audio")
         assertEquals("in-call audio avatar does not move", avTop, avatarTop(root))
-        findDesc(root, "Minimize call")!!.performClick()
-        t = texts(root); assertTrue("minimized bar shows the peer and Tap to return", t.any { it.contains("Ada Lovelace") && it.contains("Tap to return") })
-        assertTrue("controls hidden while minimized", !t.contains("End call"))
-        assertTrue("real app stays visible under the bar (no blank stage)", t.containsAll(listOf("Open Lounge", "The Lounge", "Jamie Cole")))
-        snap(root, "5-minimized")
-        fun findBar(v: View): View? {
-            if (v is android.widget.TextView && v.text.toString().contains("Tap to return") && (v.parent as? View)?.hasOnClickListeners() == true) return v.parent as View
-            if (v is ViewGroup) for (i in 0 until v.childCount) findBar(v.getChildAt(i))?.let { return it }
-            return null
-        }
-        findBar(root)!!.performClick()
-        t = texts(root); assertTrue("restored controls", t.contains("End call")); snap(root, "6-restored")
+        // Donny t6333u: no minimize chevron and no green "Tap to return" bar; the room screen stays until End call.
+        assertTrue("no Minimize call control", findDesc(root, "Minimize call") == null)
+        t = texts(root); assertTrue("no Tap to return text anywhere: $t", t.none { it.contains("Tap to return") })
+        assertTrue("controls stay", t.contains("End call"))
         // one A/V room: the in-call camera toggle turns the local camera on (native video track alone no longer flips it)
         findClickable(root, "Video")!!.performClick()
         s.onNativeVideo(true)
