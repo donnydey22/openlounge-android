@@ -16,9 +16,7 @@ public class CallAudioPolicyTest {
     @Test public void nullSafe() { assertFalse(CallAudioPolicy.enterCommunicationModeOn(null)); }
 
     @org.junit.Test
-    public void nativeRingbackStartsOnOutgoingStopsOnConnectOrEnd() {
-        assertTrue(CallAudioPolicy.startRingbackOn("call:outgoing"));
-        assertFalse(CallAudioPolicy.startRingbackOn("call:connected"));
+    public void nativeRingbackStopsOnConnectOrEnd() { // round 6: started only by call:ringOut "ringing" (call:outgoing start deleted)
         assertTrue(CallAudioPolicy.stopRingbackOn("call:connected"));
         assertTrue(CallAudioPolicy.stopRingbackOn("call:ended"));
         assertFalse(CallAudioPolicy.stopRingbackOn("call:outgoing"));

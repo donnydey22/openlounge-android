@@ -18,11 +18,18 @@ class CallTonesTest {
         assertEquals(android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION, CallTones.usageFor(CallAudioPolicy.ringbackStream(true)))
         assertEquals(android.media.AudioAttributes.USAGE_MEDIA, CallTones.usageFor(CallAudioPolicy.ringbackStream(false)))
     }
-    @Test fun ringbackIsTheMarimbaAssetWithToneFallback() {
+    @Test fun ringbackIsTheMarimbaOnly_noToneGenerator_noOutgoingStart_verifiedReports() {
         val src = java.io.File("src/main/java/com/donnydey/openlounge/MainActivity.java").readText()
-        val body = src.substring(src.indexOf("private void ringback(boolean on)"), src.indexOf("private void callAudio("))
-        assertTrue(body.indexOf("CallTones.marimbaRingback") in 0 until body.indexOf("new android.media.ToneGenerator"))
+        // t6346u static gate: the deleted ringback paths must not come back
+        assertFalse(src.contains("ToneGenerator"))
+        assertFalse(src.contains("TONE_SUP_RINGTONE"))
+        assertFalse(src.contains("startRingbackOn"))
+        assertFalse(java.io.File("src/main/java/com/donnydey/openlounge/CallAudioPolicy.java").readText().let { it.contains("RINGBACK_TONE_VOLUME") || it.contains("startRingbackOn") })
+        assertTrue(src.contains("CallTones.marimbaRingback"))
+        assertTrue(src.contains("case \"call:ringbackStop\""))
         assertTrue(java.io.File("src/main/res/raw/ol_join_chime.ogg").length() > 4000)
+        assertTrue(SessionBridge.CALLS_FLAG.contains("__olNativeRingback=2"))
         assertTrue(SessionBridge.CALLS_FLAG.contains("__olNativeJoinChime=1"))
+        assertTrue(CallTones.ringbackEventJs(true).contains("'openlounge:native-ringback',{detail:{playing:true}}"))
     }
 }

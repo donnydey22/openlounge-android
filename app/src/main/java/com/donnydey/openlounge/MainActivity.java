@@ -1259,7 +1259,6 @@ public class MainActivity extends AppCompatActivity implements SessionBridge.Hos
                 // Call mode + route are applied on call:connected (CallAudioPolicy).
                 // call focus/mode/route owned solely by the olcall engine (OlCallSession)
                 CallService.start(this, callId, callName, false);
-                if (CallAudioPolicy.startRingbackOn(type)) ringback(true);
                 break;
             case "call:connected":
                 if (CallAudioPolicy.stopRingbackOn(type)) ringback(false);
@@ -1295,6 +1294,9 @@ public class MainActivity extends AppCompatActivity implements SessionBridge.Hos
                     if (ram != null) try { ram.setMode(AudioManager.MODE_NORMAL); } catch (RuntimeException ignored) {}
                 }
                 break;
+            case "call:ringbackStop":
+                ringback(false, false); // the page's watchdog took the ringback over: one owner
+                break;
             case "call:ringOut":
                 // Caller banner ringback (t6318u): rings while the banner rings; any outcome stops it.
                 if (!CallAudioPolicy.ringbackOnRingOut(m.optString("state", ""))) ringback(false);
@@ -1327,45 +1329,43 @@ public class MainActivity extends AppCompatActivity implements SessionBridge.Hos
      * transient focus here at the outgoing-ring stage could leave an Android 12+ WebView's later remote player faded
      * or muted, so the wrapper deliberately manages the route but does not compete for playback focus.
      */
-    private android.media.ToneGenerator ringbackTone;
-    /** Round 6 B: the marimba ringback (CallTones); the ToneGenerator stays only as the fallback if it can't play. */
+    /** Round 6 B (t6339u/t6346u): the ONE caller ringback = the marimba (CallTones). The old tone-generator
+     *  SUP_RINGTONE player was deleted; if this cannot play, the page's watchdog plays the same marimba
+     *  (window.__olNativeRingback = 2 + 'openlounge:native-ringback' {playing}). */
     private android.media.MediaPlayer ringbackPlayer;
 
-    /** Outgoing ringback on the media stream (not communication mode, so the loudspeaker plays it at normal level). */
     private final Runnable ringbackCap = () -> ringback(false);
 
-    private void ringback(boolean on) {
+    private void ringback(boolean on) { ringback(on, true); }
+
+    private void ringback(boolean on, boolean report) {
         if (on) {
-            if (ringbackTone != null || ringbackPlayer != null) return;
-            try {
-                AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
-                boolean inComm = am != null && am.getMode() == AudioManager.MODE_IN_COMMUNICATION;
-                ringbackPlayer = CallTones.marimbaRingback(this, CallAudioPolicy.ringbackStream(inComm));
-                if (ringbackPlayer != null) {
-                    CallDiskLog.mark("ringback", "marimba inComm=" + inComm);
-                    handler.removeCallbacks(ringbackCap);
-                    handler.postDelayed(ringbackCap, CallAudioPolicy.RING_OUT_RINGBACK_CAP_MS);
-                    return;
-                }
-                ringbackTone = new android.media.ToneGenerator(CallAudioPolicy.ringbackStream(inComm), CallAudioPolicy.RINGBACK_TONE_VOLUME);
-                ringbackTone.startTone(android.media.ToneGenerator.TONE_SUP_RINGTONE); // loops until stopped
+            if (ringbackPlayer != null) return;
+            AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+            boolean inComm = am != null && am.getMode() == AudioManager.MODE_IN_COMMUNICATION;
+            ringbackPlayer = CallTones.marimbaRingback(this, CallAudioPolicy.ringbackStream(inComm));
+            CallDiskLog.mark("ringback", "marimba ok=" + (ringbackPlayer != null) + " inComm=" + inComm);
+            if (ringbackPlayer != null) {
                 handler.removeCallbacks(ringbackCap);
                 handler.postDelayed(ringbackCap, CallAudioPolicy.RING_OUT_RINGBACK_CAP_MS);
-            } catch (RuntimeException e) {
-                ringbackTone = null;
             }
+            if (report) reportRingback(ringbackPlayer != null);
         } else {
             handler.removeCallbacks(ringbackCap);
+            boolean was = ringbackPlayer != null;
             if (ringbackPlayer != null) {
                 try { ringbackPlayer.stop(); } catch (RuntimeException ignored) {}
                 try { ringbackPlayer.release(); } catch (RuntimeException ignored) {}
                 ringbackPlayer = null;
             }
-            if (ringbackTone != null) {
-                try { ringbackTone.stopTone(); ringbackTone.release(); } catch (RuntimeException ignored) {}
-                ringbackTone = null;
-            }
+            if (was && report) reportRingback(false);
         }
+    }
+
+    /** The page's verified native-ringback watchdog (tones.ts nativeRingbackMode "verified"). */
+    private void reportRingback(boolean playing) {
+        if (webView == null) return;
+        webView.evaluateJavascript(CallTones.ringbackEventJs(playing), null);
     }
 
     private void callAudio(boolean on) {
