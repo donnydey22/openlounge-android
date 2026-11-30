@@ -188,6 +188,8 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
     private fun onPeerPresence(id: String, online: Boolean, left: Boolean) {
         if (view == null || id != callId || !link) return
         val rejoined = online && !peerPresent
+        // Round 6 A: the other person joined a posted unique link room -> the join chime (never in the ring room)
+        if (rejoined && CallTones.isPostRoom(id)) CallTones.playJoinChime(act)
         peerPresent = online
         if (online) peerLeft = false else if (left) peerLeft = true
         if (!online || rejoined) remoteFrame = false

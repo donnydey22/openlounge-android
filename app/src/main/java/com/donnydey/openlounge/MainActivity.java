@@ -1328,16 +1328,25 @@ public class MainActivity extends AppCompatActivity implements SessionBridge.Hos
      * or muted, so the wrapper deliberately manages the route but does not compete for playback focus.
      */
     private android.media.ToneGenerator ringbackTone;
+    /** Round 6 B: the marimba ringback (CallTones); the ToneGenerator stays only as the fallback if it can't play. */
+    private android.media.MediaPlayer ringbackPlayer;
 
     /** Outgoing ringback on the media stream (not communication mode, so the loudspeaker plays it at normal level). */
     private final Runnable ringbackCap = () -> ringback(false);
 
     private void ringback(boolean on) {
         if (on) {
-            if (ringbackTone != null) return;
+            if (ringbackTone != null || ringbackPlayer != null) return;
             try {
                 AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
                 boolean inComm = am != null && am.getMode() == AudioManager.MODE_IN_COMMUNICATION;
+                ringbackPlayer = CallTones.marimbaRingback(this, CallAudioPolicy.ringbackStream(inComm));
+                if (ringbackPlayer != null) {
+                    CallDiskLog.mark("ringback", "marimba inComm=" + inComm);
+                    handler.removeCallbacks(ringbackCap);
+                    handler.postDelayed(ringbackCap, CallAudioPolicy.RING_OUT_RINGBACK_CAP_MS);
+                    return;
+                }
                 ringbackTone = new android.media.ToneGenerator(CallAudioPolicy.ringbackStream(inComm), CallAudioPolicy.RINGBACK_TONE_VOLUME);
                 ringbackTone.startTone(android.media.ToneGenerator.TONE_SUP_RINGTONE); // loops until stopped
                 handler.removeCallbacks(ringbackCap);
@@ -1347,6 +1356,11 @@ public class MainActivity extends AppCompatActivity implements SessionBridge.Hos
             }
         } else {
             handler.removeCallbacks(ringbackCap);
+            if (ringbackPlayer != null) {
+                try { ringbackPlayer.stop(); } catch (RuntimeException ignored) {}
+                try { ringbackPlayer.release(); } catch (RuntimeException ignored) {}
+                ringbackPlayer = null;
+            }
             if (ringbackTone != null) {
                 try { ringbackTone.stopTone(); ringbackTone.release(); } catch (RuntimeException ignored) {}
                 ringbackTone = null;
