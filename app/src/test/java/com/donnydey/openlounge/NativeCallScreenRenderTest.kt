@@ -176,7 +176,7 @@ class NativeCallScreenRenderTest {
         NativeCallScreen.onPeer("L1", true, false); t = texts(root)
         assertTrue("peer present before first frame: their tile, never Connecting (t6318u): $t", t.none { it.contains("Connecting") } && !t.contains("Waiting for Jordan…"))
         NativeCallScreen.onPeer("L1", false, true); t = texts(root)
-        assertTrue("peer left: Jordan left: $t", t.contains("Jordan left"))
+        assertTrue("peer left: Jordan left · waiting: $t", t.contains("Jordan left · waiting"))
         NativeCallScreen.onPeer("L1", true, false); NativeCallScreen.onRemoteFrame("L1"); t = texts(root)
         assertTrue("first remote frame restores the timer: $t", t.any { Regex("^\\d+:\\d\\d$").matches(it) })
         assertTrue("controls: Speaker / Video / Mute / End call: $t", t.containsAll(listOf("Speaker", "Mute", "End call")) && t.contains("Video"))
@@ -212,7 +212,7 @@ class NativeCallScreenRenderTest {
             val t = texts(root)
             assertTrue("$tag: never Connecting…: $t", !t.contains("Connecting…"))
             assertTrue("$tag: self-view slot in the room", findDesc(root, "Self view, camera off")?.let { isShown(it) } == true || findDesc(root, "Self view")?.let { isShown(it) } == true)
-            assertTrue("$tag: no minimize / green bar (t6333u)", findDesc(root, "Minimize call") == null)
+            assertTrue("$tag: the t6349u minimize (PiP) control in the room, never the green bar", findDesc(root, "Minimize call") != null && t.none { it.contains("Tap to return") })
             assertTrue("$tag: End call", t.contains("End call"))
         }
         // (1) DM header video button, caller: ringing -> answering -> connecting -> in_room
@@ -286,7 +286,7 @@ class NativeCallScreenRenderTest {
         NativeCallScreen.onPeer("P1", false, true)
         lc(s, "P1", "connecting", viaPage = false)
         snap(root, "S5-they-left-waiting")
-        assertTrue("S5 Jordan left: ${texts(root)}", texts(root).contains("Jordan left"))
+        assertTrue("S5 Jordan left · waiting: ${texts(root)}", texts(root).contains("Jordan left · waiting"))
     }
 
     /** t6111u: a link opens camera-on; the camera refused at join = the camera-off self tile, call goes on with audio. */
@@ -349,7 +349,7 @@ class NativeCallScreenRenderTest {
         assertTrue(t.toString(), t.containsAll(listOf("Ada Lovelace", "Ringing…", "Speaker", "Mute", "End call")))
         assertTrue("pre-answer card (57, iOS 133 parity): Speaker / Mute / End call, no Cancel / Video / Flip / Camera: $t", t.none { it in listOf("Cancel", "Phone", "Video", "Flip", "Camera") })
         assertTrue("pre-answer Speaker/Mute disabled until this phone's olcall leg is up", !enabled(root, "Speaker") && !enabled(root, "Mute") && enabled(root, "End call"))
-        assertTrue("in the room from the first tap: no minimize chevron (t6333u)", findDesc(root, "Minimize call") == null)
+        assertTrue("in the room from the first tap: the t6349u minimize (PiP) control", findDesc(root, "Minimize call") != null)
         assertTrue("profile photo is painted (initials only as a fallback)", hasPhoto(root))
         assertTrue("avatar is a 112dp circle (transparent corners, not a squircle)", circlePhoto(root))
         assertTrue("online presence dot on the calling avatar", findDesc(root, "online") != null)
@@ -389,8 +389,8 @@ class NativeCallScreenRenderTest {
         t = texts(root); snap(root, "3-active"); assertTrue(t.toString(), t.any { Regex("^\\d+:\\d\\d$").matches(it) })
         findClickable(root, "Speaker")!!.performClick(); t = texts(root); assertTrue(t.contains("Speaker")); assertBlurred(snap(root, "4-speaker"), "in-call audio")
         assertEquals("in-call audio avatar does not move", avTop, avatarTop(root))
-        // Donny t6333u: no minimize chevron and no green "Tap to return" bar; the room screen stays until End call.
-        assertTrue("no Minimize call control", findDesc(root, "Minimize call") == null)
+        // Donny t6349u: minimize = picture-in-picture (Minimize call); the t6333u green "Tap to return" bar stays deleted.
+        assertTrue("Minimize call (PiP) control", findDesc(root, "Minimize call")?.let { isShown(it) } == true)
         t = texts(root); assertTrue("no Tap to return text anywhere: $t", t.none { it.contains("Tap to return") })
         assertTrue("controls stay", t.contains("End call"))
         // one A/V room: the in-call camera toggle turns the local camera on (native video track alone no longer flips it)
@@ -437,15 +437,12 @@ class NativeCallScreenRenderTest {
         pip.visibility = View.GONE
         findClickable(root, "End call")!!.performClick()
         assertEquals("call:hangup", JSONObject(sent.last()).getString("type"))
-        lc(s, "t1", "terminal", "completed", viaPage = false)
-        assertEquals("BaoTime ended tint", "ENDED", s.tintForTest)
+        // t6349u instant End: the screen is gone on the tap itself (no end card, no linger), the terminal frame changes nothing
         t = texts(root)
-        assertTrue("end card: name and Call ended · duration, no row: $t", t.contains("Ada Lovelace") && t.any { Regex("^Call ended · \\d+:\\d\\d$").matches(it) } && t.none { it == "End call" || it == "Cancel" })
-        assertTrue("end card has the avatar (not the video stage)", findDesc(root, "Self view")?.visibility != View.VISIBLE)
-        assertBlurred(snap(root, "9-ended"), "end card")
-        assertEquals("end card avatar = calling avatar", avTop, avatarTop(root))
-        org.robolectric.shadows.ShadowLooper.idleMainLooper(1900, java.util.concurrent.TimeUnit.MILLISECONDS)
-        assertTrue("end card leaves after 1.8 s", texts(root).none { it.startsWith("Call ended") })
+        assertTrue("0 call UI right after End: $t", t.none { it == "End call" || it.startsWith("Call ended") || it == "Speaker" || it == "Mute" })
+        lc(s, "t1", "terminal", "completed", viaPage = false)
+        t = texts(root)
+        assertTrue("terminal after End: still 0 call UI: $t", t.none { it == "End call" || it.startsWith("Call ended") || it == "Speaker" || it == "Mute" })
 
         // callee path: accepted -> Answering -> Connecting -> InRoom, then declined/missed/expired reason cards
         s.onPageCall("call:answering", JSONObject().put("callId", "t3").put("name", "Ada Lovelace").put("photo", photo).put("presence", "online"))

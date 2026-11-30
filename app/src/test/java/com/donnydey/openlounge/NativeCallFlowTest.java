@@ -41,7 +41,8 @@ public class NativeCallFlowTest {
 
     @Test public void linkActiveStageFollowsPresenceAndFirstFrame() {
         assertEquals("Waiting for Sam…", NativeCallFlow.statusText(NativeCallFlow.Screen.ACTIVE, null, true, "Sam Rivera", false, false, false));
-        assertEquals("Sam left", NativeCallFlow.statusText(NativeCallFlow.Screen.ACTIVE, null, true, "Sam Rivera", false, true, false));
+        assertEquals("Sam left · waiting", NativeCallFlow.statusText(NativeCallFlow.Screen.ACTIVE, null, true, "Sam Rivera", false, true, false));
+        assertEquals("Sam disconnected · waiting", NativeCallFlow.statusText(NativeCallFlow.Screen.ACTIVE, null, true, "Sam Rivera", false, false, false, true));
         // t6318u: present before the first frame = their photo tile, no words (never "Connecting video…")
         assertEquals("", NativeCallFlow.statusText(NativeCallFlow.Screen.ACTIVE, null, true, "Sam Rivera", true, false, false));
         assertTrue(NativeCallFlow.awaitingFirstFrame(NativeCallFlow.Screen.ACTIVE, true, true, false));

@@ -113,6 +113,8 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
         fun peekCallPhoto(done: (String?) -> Unit) { done(null) }
         /** Read-only peek of the page call-screen display name (the person's current profile name). */
         fun peekCallName(done: (String?) -> Unit) { done(null) }
+        /** Donny t6349u: minimize the live room into Android picture-in-picture (media keeps flowing). */
+        fun minimize(): Boolean = false
     }
 
 
@@ -181,7 +183,7 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
         if (view == null || id != callId) return
         val turnedOn = on && !remoteOn
         remoteOn = on
-        if (on) { peerPresent = true; peerLeft = false }
+        if (on) { peerPresent = true; peerLeft = false; peerDropped = false }
         if (turnedOn || !on) remoteFrame = false
         render()
     }
@@ -191,14 +193,15 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
         // Round 6 A: the other person joined a posted unique link room -> the join chime (never in the ring room)
         if (rejoined && CallTones.isPostRoom(id)) CallTones.playJoinChime(act)
         peerPresent = online
-        if (online) peerLeft = false else if (left) peerLeft = true
+        // t6350u: End = left; app kill / network loss = the server's offline notice (dropped). Both: waiting state at once.
+        if (online) { peerLeft = false; peerDropped = false } else if (left) { peerLeft = true; peerDropped = false } else peerDropped = true
         if (!online || rejoined) remoteFrame = false
         if (left) remoteOn = false
         render()
     }
     private fun onFirstRemoteFrame(id: String) {
         if (view == null || id != callId) return
-        peerPresent = true; peerLeft = false; remoteFrame = true
+        peerPresent = true; peerLeft = false; peerDropped = false; remoteFrame = true
         if (ringOut != null && state == NativeCallFlow.Screen.ACTIVE) { ui.removeCallbacks(ringOutRelease); ringOut = null; ringOutEnd = null }
         render()
     }
@@ -215,6 +218,9 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
     private var remoteOn = false
     private var peerPresent = false
     private var peerLeft = false
+    /** t6350u: their app / network is gone (server offline notice, not an End): "<name> disconnected · waiting". */
+    private var peerDropped = false
+    @Volatile var peerGoneForTest = false; private set
     private var remoteFrame = false
     /** Video stage: in the room with a camera on either side (no cameras = the plain avatar screen). */
     private val stageOn get() = nativeVideo && !failed && inRoomUi && (remoteOn || camOn)
@@ -252,7 +258,7 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
     /** The full call UI (row, timer, video, minimize) shows only in the server's in_room state. */
     private val live get() = state == NativeCallFlow.Screen.ACTIVE
     /** Meet-style: every live call state draws the in-room UI (NativeCallFlow.inRoomUi); media rules still use [live]/[media]. */
-    private val inRoomUi get() = NativeCallFlow.inRoomUi(state) && !failed && !endedCard
+    private val inRoomUi get() = NativeCallFlow.inRoomUi(state) && !failed && outcomeNotice == null
     /** In the room before this phone's renderers exist: the self-view slot shows the camera tile, never nothing. */
     private val selfSlot get() = inRoomUi && video && !stageOn
     private lateinit var endBtn: Btn
@@ -261,7 +267,7 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
     private var incomingPresence: Pair<String, String?>? = null
 
     private fun begin(id: String, peer: String, v: Boolean, photo: String = "", presence: String? = null) {
-        val keepLink = link; dismiss(); link = keepLink; callId = id; remoteOn = id in remoteCam; remoteMuted = id in remoteMic; peerPresent = false; peerLeft = false; remoteFrame = false; video = v; camOn = v; muted = false; speakerOn = v; facing = "user"; failed = false; failedText = null; media = id in mediaUp; lifecycle = null; endedReason = null
+        val keepLink = link; dismiss(); link = keepLink; callId = id; remoteOn = id in remoteCam; remoteMuted = id in remoteMic; peerPresent = false; peerLeft = false; peerDropped = false; remoteFrame = false; video = v; camOn = v; muted = false; speakerOn = v; facing = "user"; failed = false; failedText = null; media = id in mediaUp; lifecycle = null; endedReason = null
         if (!Prefs.nativeCallUi(act)) { callId = null; return }
         photoLoading = null
         build(); name.text = peer.ifEmpty { act.getString(R.string.app_name) }; loadPhoto(id, photo)
@@ -292,19 +298,26 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
 
     private val endLinger = Runnable { dismiss() }
     private var endedReason: OlCallLifecycle.Reason? = null
+    /** Donny t6349u: a normal end leaves no call UI behind (no "Call ended" card, no linger): the screen goes at once. */
     private fun showEndCard(reason: OlCallLifecycle.Reason?) {
         if (view == null) return
-        endedReason = reason
-        endedSecs = if (establishedAt > 0L) (SystemClock.elapsedRealtime() - establishedAt) / 1000 else -1L
-        endedCard = true; nativeVideo = false; hidden = false
-        ui.removeCallbacks(tick)
-        state = NativeCallFlow.Screen.ENDED
-        view?.visibility = View.VISIBLE
+        // the caller banner's ring outcome words ("No answer" / "Keiko declined") keep their own short linger (endLinger),
+        // like the web's retry card; a normal end leaves nothing
+        if (ringOut != null && ringOutEnded) return
+        // ring outcome / failure words (web keeps a short card for these too): the words only, no buttons, 1.8 s
+        val words = when (reason) {
+            OlCallLifecycle.Reason.Declined, OlCallLifecycle.Reason.Missed, OlCallLifecycle.Reason.Expired -> NativeCallFlow.statusText(NativeCallFlow.Screen.ENDED, reason)
+            else -> null
+        }
+        if (words == null) { dismiss(); return }
+        outcomeNotice = words
+        ui.removeCallbacks(endLinger); ui.postDelayed(endLinger, 1800)
         render()
-        ui.postDelayed(endLinger, 1800) // web engine.ts:93 ENDED_LINGER_MS
     }
+    /** Ring outcome / failure words only (never for a normal end). Not an end card: no name row, no buttons, no timer. */
+    private var outcomeNotice: String? = null
 
-    private fun dismiss() { ui.removeCallbacks(endLinger); ui.removeCallbacks(ringOutRelease); endedCard = false; ui.removeCallbacks(tick); ui.removeCallbacks(hideCtl); ui.removeCallbacks(presenceTick); ui.removeCallbacks(quickPeek); view?.let { root.removeView(it) }; view = null; state = null; lifecycle = null; endedReason = null; callId = null; hidden = false; establishedAt = 0L; nativeVideo = false; failed = false; failedText = null; link = false; remoteOn = false; peerPresent = false; peerLeft = false; remoteFrame = false; ringOut = null; ringOutEnd = null; ringOutEnded = false }
+    private fun dismiss() { pip = false; outcomeNotice = null; ui.removeCallbacks(endLinger); ui.removeCallbacks(ringOutRelease); ui.removeCallbacks(tick); ui.removeCallbacks(hideCtl); ui.removeCallbacks(presenceTick); ui.removeCallbacks(quickPeek); view?.let { root.removeView(it) }; view = null; state = null; lifecycle = null; endedReason = null; callId = null; hidden = false; establishedAt = 0L; nativeVideo = false; failed = false; failedText = null; link = false; remoteOn = false; peerPresent = false; peerLeft = false; peerDropped = false; remoteFrame = false; ringOut = null; ringOutEnd = null; ringOutEnded = false }
 
     private fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), act.resources.displayMetrics).toInt()
 
@@ -471,12 +484,22 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
             actions.camera(true, facing) { ok -> if (ok) { camOn = true; render() } }
         }
         bMic = btn(false) { actions.pageCall(JSONObject().put("type", "call:mute").put("muted", !muted).toString()) }
-        val end = btn(true) { actions.pageCall(JSONObject().put("type", "call:hangup").toString()) }
+        // Donny t6349u: End is instant — this screen goes first (no end card, no linger), then the page's hang-up
+        // (leave + media release; it posts call:ended, which stops the call service / notification).
+        val end = btn(true) { val id = callId; dismiss(); actions.pageCall(JSONObject().put("type", "call:hangup").put("callId", id ?: "").toString()) }
         end.label.text = "End call"; end.icon.setImageResource(R.drawable.ol_call_end); endBtn = end
         row.addView(bFirst.box); row.addView(bFlip.box); row.addView(bVid.box); row.addView(bMic.box); row.addView(end.box)
         v.addView(row, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { bottomMargin = dp(CallChrome.ROW_BOTTOM) })
         this.row = row
-        // Donny t6333u: no minimize chevron and no green in-call bar; the room screen stays until End call.
+        // Donny t6349u: minimize = Android picture-in-picture of this room (never the deleted t6333u green bar).
+        minBtn = FrameLayout(act).apply {
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x1AFFFFFF) }
+            setOnClickListener { actions.minimize() }
+            contentDescription = "Minimize call"
+            visibility = View.GONE
+        }
+        minBtn.addView(android.widget.ImageView(act).apply { setImageResource(R.drawable.ol_call_chevron_down); setColorFilter(Color.WHITE) }, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
+        v.addView(minBtn, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.TOP or Gravity.START).apply { topMargin = dp(8); leftMargin = dp(12) })
         closeBtn = FrameLayout(act).apply {
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x1AFFFFFF) }
             setOnClickListener { dismiss() }
@@ -513,9 +536,6 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
     private lateinit var bottomShadow: View
     private lateinit var pipTouch: View
     private var pipCorner = CallPip.Corner.BOTTOM_RIGHT
-    /** Normal hang-up after a live call: the end card (avatar, name, "Call ended · m:ss"), web ENDED_LINGER_MS. */
-    private var endedCard = false
-    private var endedSecs = 0L
 
     private fun pipInsets(): CallPip.Insets {
         val d = act.resources.displayMetrics.density
@@ -585,6 +605,13 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
     }
     internal val pipCornerForTest get() = pipCorner
     private lateinit var closeBtn: FrameLayout
+    private lateinit var minBtn: FrameLayout
+    /** In Android picture-in-picture (minimized): stage only (their video / avatar), no controls. */
+    private var pip = false
+    /** MainActivity.onPictureInPictureModeChanged. Display only; media is untouched. */
+    fun setPip(on: Boolean) { if (pip == on) return; pip = on; view?.let { applyChrome(it) } }
+    /** A live room this screen shows (PiP / back-to-minimize may take it). */
+    val liveRoom: Boolean get() = view != null && inRoomUi
     private lateinit var failBanner: TextView
     private lateinit var retryRow: LinearLayout
     @get:androidx.annotation.VisibleForTesting internal val tintForTest: String? get() = if (view == null) null else tint.tag as? String
@@ -637,11 +664,13 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
         pipTouch.visibility = if (stage || selfSlot) View.VISIBLE else View.GONE
         if (stage || selfSlot) placePip(false)
         selfView(stage)
-        row.visibility = if (hide || failed || endedCard) View.GONE else View.VISIBLE
-        closeBtn.visibility = if (failed || endedCard) View.VISIBLE else View.GONE
+        row.visibility = if (hide || failed || outcomeNotice != null) View.GONE else View.VISIBLE
+        closeBtn.visibility = if (failed) View.VISIBLE else View.GONE
         retryRow.visibility = if (failed && !hide) View.VISIBLE else View.GONE
         failBanner.visibility = if (failed) View.VISIBLE else View.GONE
         top.visibility = if (hide) View.INVISIBLE else View.VISIBLE
+        minBtn.visibility = if (inRoomUi && !hide) View.VISIBLE else View.GONE
+        if (pip) { row.visibility = View.GONE; top.visibility = View.INVISIBLE; minBtn.visibility = View.GONE; closeBtn.visibility = View.GONE; topShadow.visibility = View.GONE; bottomShadow.visibility = View.GONE; pipTouch.visibility = View.GONE; retryRow.visibility = View.GONE }
         // Pre-answer card is opaque: tiles stay hidden (engine keeps running) until the answered event.
         if (nativeVideo) { NativeCallVideo.show(stage); if (stage && avatarTile) NativeCallVideo.showRemote(false); if (stage && !camOn) NativeCallVideo.showLocal(false) }
         if (stage && showCtl) {
@@ -667,16 +696,18 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
         (top.layoutParams as FrameLayout.LayoutParams).apply { gravity = if (videoStage) Gravity.TOP else Gravity.CENTER; topMargin = if (videoStage) dp(64) else 0; bottomMargin = if (videoStage) 0 else dp(CallChrome.CENTER_LIFT) }
         top.requestLayout()
         if (photoView.alpha < 1f && photoLoading == null) avatar.text = initials(name.text?.toString().orEmpty())
-        if (failed) {
+        if (outcomeNotice != null) {
+            status.text = outcomeNotice
+        } else if (failed) {
             status.text = failedText ?: CallPresence.FAIL_MSG
             failBanner.text = failedText ?: CallPresence.FAIL_MSG
-        } else if (endedCard) {
-            // end card: same structure as the calling screen (avatar, name, status), status = duration
-            val t = NativeCallFlow.endedText(endedReason)
-            status.text = if (endedSecs >= 0) "$t · " + NativeCallFlow.timer(endedSecs) else t
         } else {
             val waitingLink = link && (media || state == NativeCallFlow.Screen.ACTIVE)
-            val stageStatus = NativeCallFlow.statusText(state, lifecycle?.reason, waitingLink, name.text?.toString().orEmpty(), peerPresent, peerLeft, remoteFrame)
+            val stageStatus = NativeCallFlow.statusText(state, lifecycle?.reason, waitingLink, name.text?.toString().orEmpty(), peerPresent, peerLeft, remoteFrame, peerDropped)
+            // t6350u: the peer left / dropped → their avatar dims and the timer stops (the status line is the waiting words)
+            val gone = waitingLink && !peerPresent && (peerLeft || peerDropped)
+            avatar.alpha = if (gone) 0.45f else 1f; photoView.imageAlpha = if (gone) 115 else 255
+            peerGoneForTest = gone
             if (stageStatus.isNotEmpty()) status.text = stageStatus
             else if (remoteOn && NativeCallFlow.awaitingFirstFrame(state, waitingLink, peerPresent, remoteFrame)) {
                 // t6318u: their photo tile with no words until their first frame (never "Connecting video…"), then video + timer
@@ -696,7 +727,7 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
         // One path (t6093u): every live call is the same audio + video room, so the camera toggle is always in the row.
         // Once this phone's olcall leg is up (media) the camera works too: alone in a link ("Waiting for <name>…") and the
         // video-ring caller ("Ringing…", already in the live room) get the toggle before the other side is in.
-        val videoRow = legUp && !failed && !endedCard
+        val videoRow = legUp && !failed
         endBtn.label.text = "End call"
         bFirst.box.visibility = View.VISIBLE
         bMic.box.visibility = View.VISIBLE
@@ -707,7 +738,7 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
         bVid.box.visibility = if (videoRow) View.VISIBLE else View.GONE
         bVid.set(if (camOn) "Camera" else "Video", if (camOn) R.drawable.ol_call_video else R.drawable.ol_call_video_off, active = camOn)
         bMic.set(if (muted) "Unmute" else "Mute", if (muted) R.drawable.ol_call_mic_off else R.drawable.ol_call_mic, active = muted, enabled = legUp)
-        muteBadge.visibility = if (remoteMuted && live && !failed && !endedCard) View.VISIBLE else View.GONE
+        muteBadge.visibility = if (remoteMuted && live && !failed) View.VISIBLE else View.GONE
         applyChrome(v)
     }
 
@@ -719,7 +750,7 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
             if (t.isNotEmpty()) applyPresence(CallPresence.of(t))
         }
         actions.peekCallName { raw ->
-            if (view == null || endedCard) return@peekCallName
+            if (view == null) return@peekCallName
             val n = CallPresence.nameFromPeek(CallPresence.rawFromJs(raw), name.text?.toString().orEmpty()) ?: return@peekCallName
             name.text = n
             if (photoView.alpha < 1f && photoLoading == null) avatar.text = initials(n)

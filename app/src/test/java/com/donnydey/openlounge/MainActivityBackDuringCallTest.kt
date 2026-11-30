@@ -13,6 +13,8 @@ import org.robolectric.annotation.Config
 class MainActivityBackDuringCallTest {
     class RecordingActivity : MainActivity() {
         var movedToBack = false
+        var pip = false
+        override fun enterPictureInPictureMode(params: android.app.PictureInPictureParams): Boolean { pip = true; return true }
         override fun moveTaskToBack(nonRoot: Boolean): Boolean {
             movedToBack = true
             return true
@@ -31,7 +33,8 @@ class MainActivityBackDuringCallTest {
         val activity = activity()
         setCallId(activity, "room_live")
         activity.onBackPressedDispatcher.onBackPressed()
-        assertTrue(activity.movedToBack)
+        // Donny t6349u: back during a live room minimizes it into picture-in-picture (moveTaskToBack if PiP fails)
+        assertTrue(activity.pip || activity.movedToBack)
         assertFalse(activity.isFinishing)
     }
 
@@ -40,6 +43,7 @@ class MainActivityBackDuringCallTest {
         setCallId(activity, null)
         activity.onBackPressedDispatcher.onBackPressed()
         assertFalse(activity.movedToBack)
+        assertFalse(activity.pip)
         assertTrue(activity.isFinishing)
     }
 }

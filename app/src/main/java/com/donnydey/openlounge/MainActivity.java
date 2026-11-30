@@ -245,7 +245,7 @@ public class MainActivity extends AppCompatActivity implements SessionBridge.Hos
             @Override
             public void handleOnBackPressed() {
                 if (locked) { moveTaskToBack(true); return; }
-                if (callId != null || CallMediaCoordinator.isActive()) { moveTaskToBack(true); return; }
+                if (callId != null || CallMediaCoordinator.isActive()) { if (!enterCallPip("back")) moveTaskToBack(true); return; }
                 if (webView != null && webView.getVisibility() == View.VISIBLE && webView.canGoBack()) {
                     webView.goBack();
                 } else {
@@ -1193,9 +1193,40 @@ public class MainActivity extends AppCompatActivity implements SessionBridge.Hos
             @Override public void peekCallName(kotlin.jvm.functions.Function1<? super String, kotlin.Unit> done) {
                 peekLiveName(v -> done.invoke(v));
             }
+            @Override public boolean minimize() { return enterCallPip("button"); }
         });
     }
     private NativeCallScreen callScreen;
+
+    /** Donny t6349u: a live room minimizes into Android picture-in-picture (the room's own window, media keeps
+     *  flowing; the expand control restores the full room). Never the deleted green in-call bar. */
+    boolean enterCallPip(String source) {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O) return false;
+        if (callId == null && (callScreen == null || !callScreen.getLiveRoom())) return false;
+        try {
+            boolean ok = enterPictureInPictureMode(new android.app.PictureInPictureParams.Builder()
+                    .setAspectRatio(new android.util.Rational(9, 16)).build());
+            CallDiskLog.mark("pip", "enter source=" + source + " ok=" + ok);
+            return ok;
+        } catch (RuntimeException e) {
+            CallDiskLog.mark("pip", "enter failed " + e.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        // Home / app switch during a live room: keep it on screen as picture-in-picture (Meet-style)
+        if (callScreen != null && callScreen.getLiveRoom()) enterCallPip("leave-hint");
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean inPip, android.content.res.Configuration newConfig) {
+        super.onPictureInPictureModeChanged(inPip, newConfig);
+        CallDiskLog.mark("pip", "mode=" + inPip);
+        if (callScreen != null) callScreen.setPip(inPip);
+    }
     @Override
     public void nativeCallVideo(boolean on) {
         handler.post(() -> {

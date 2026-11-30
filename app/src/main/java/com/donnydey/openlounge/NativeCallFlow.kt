@@ -130,8 +130,12 @@ object NativeCallFlow {
         peerPresent: Boolean = false,
         peerLeft: Boolean = false,
         remoteFrame: Boolean = false,
+        peerDropped: Boolean = false,
     ): String = when {
-        waitingLink && !peerPresent && peerLeft -> "${firstName(peer)} left"
+        // Donny t6350u: the other person ended (left) or their app / network went away (server offline notice): a clear
+        // waiting state, the timer stops, the room stays live so they can rejoin (their return flips back).
+        waitingLink && !peerPresent && peerLeft -> "${firstName(peer)} left · waiting"
+        waitingLink && !peerPresent && peerDropped -> "${firstName(peer)} disconnected · waiting"
         waitingLink && !peerPresent -> waitingFor(peer)
         // Donny t6318u "no more connecting video ever": before their first frame the room shows their photo tile and no words.
         awaitingFirstFrame(s, waitingLink, peerPresent, remoteFrame) -> ""
