@@ -1332,6 +1332,11 @@ public class MainActivity extends AppCompatActivity implements SessionBridge.Hos
                     if (ram != null) try { ram.setMode(AudioManager.MODE_NORMAL); } catch (RuntimeException ignored) {}
                 }
                 break;
+            case "call:ringOut":
+                // Caller banner ringback (t6318u): rings while the banner rings; any outcome stops it.
+                if (!CallAudioPolicy.ringbackOnRingOut(m.optString("state", ""))) ringback(false);
+                else if (!id.isEmpty() && (callId == null || id.equals(callId))) ringback(true);
+                break;
             case "room:joined":
                 if (callId == null) roomAudio(true);
                 break;
@@ -1362,18 +1367,27 @@ public class MainActivity extends AppCompatActivity implements SessionBridge.Hos
     private android.media.ToneGenerator ringbackTone;
 
     /** Outgoing ringback on the media stream (not communication mode, so the loudspeaker plays it at normal level). */
+    private final Runnable ringbackCap = () -> ringback(false);
+
     private void ringback(boolean on) {
         if (on) {
             if (ringbackTone != null) return;
             try {
-                ringbackTone = new android.media.ToneGenerator(AudioManager.STREAM_MUSIC, CallAudioPolicy.RINGBACK_TONE_VOLUME);
+                AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+                boolean inComm = am != null && am.getMode() == AudioManager.MODE_IN_COMMUNICATION;
+                ringbackTone = new android.media.ToneGenerator(CallAudioPolicy.ringbackStream(inComm), CallAudioPolicy.RINGBACK_TONE_VOLUME);
                 ringbackTone.startTone(android.media.ToneGenerator.TONE_SUP_RINGTONE); // loops until stopped
+                handler.removeCallbacks(ringbackCap);
+                handler.postDelayed(ringbackCap, CallAudioPolicy.RING_OUT_RINGBACK_CAP_MS);
             } catch (RuntimeException e) {
                 ringbackTone = null;
             }
-        } else if (ringbackTone != null) {
-            try { ringbackTone.stopTone(); ringbackTone.release(); } catch (RuntimeException ignored) {}
-            ringbackTone = null;
+        } else {
+            handler.removeCallbacks(ringbackCap);
+            if (ringbackTone != null) {
+                try { ringbackTone.stopTone(); ringbackTone.release(); } catch (RuntimeException ignored) {}
+                ringbackTone = null;
+            }
         }
     }
 

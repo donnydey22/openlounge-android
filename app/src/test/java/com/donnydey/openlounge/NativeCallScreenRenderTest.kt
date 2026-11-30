@@ -174,7 +174,7 @@ class NativeCallScreenRenderTest {
         t = texts(root); snap(root, "L2-link-live-avatar")
         assertTrue("in_room without a peer: avatar + Waiting for Jordan…, no timer: $t", t.contains("Waiting for Jordan…") && !t.contains("Connecting video…") && t.none { Regex("^\\d+:\\d\\d$").matches(it) })
         NativeCallScreen.onPeer("L1", true, false); t = texts(root)
-        assertTrue("peer present before first frame: Connecting video…: $t", t.contains("Connecting video…"))
+        assertTrue("peer present before first frame: their tile, never Connecting (t6318u): $t", t.none { it.contains("Connecting") } && !t.contains("Waiting for Jordan…"))
         NativeCallScreen.onPeer("L1", false, true); t = texts(root)
         assertTrue("peer left: Jordan left: $t", t.contains("Jordan left"))
         NativeCallScreen.onPeer("L1", true, false); NativeCallScreen.onRemoteFrame("L1"); t = texts(root)

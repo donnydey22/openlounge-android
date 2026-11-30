@@ -24,7 +24,7 @@ import org.json.JSONObject
  * call:hangup / call:mute back (openlounge:native-call, CallProvider.tsx). This screen only maps those to Telegram's
  * VoIPService states and draws them like Telegram's VoIPFragment:
  *   call:outgoing  -> STATE_WAITING        (VoIPFragment.updateViewState: status text)  [WhatsApp wording "Calling…"]
- *   call:answering -> STATE_WAIT_INIT      ("Connecting…")
+ *   call:answering -> STATE_WAIT_INIT      (in-room "Waiting for <name>…"; never a connecting text, t6318u)
  *   call:connected -> STATE_ESTABLISHED    (showTimer; = engine reported connected, VoIPService.onConnectionStateChanged)
  *   call:ended     -> STATE_ENDED          (no rating -> windowView.finish(): screen removed)
  * Placement: audio in-call [Speaker] [Mute] [End call]; video stage adds Flip / Camera; pre-answer is Speaker / Mute / End call
@@ -33,7 +33,7 @@ import org.json.JSONObject
  * Refs: DrKLO/Telegram@3de37c8 TMessagesProj/.../ui/VoIPFragment.java, .../messenger/voip/VoIPService.java.
  *
  * Native-UI first cut (Claude step 5): this screen owns all four phases — never hands the call paint back to the
- * WebView. Missing native video tiles keep the avatar + "Connecting…" chrome; no 3 s web-video fallback.
+ * WebView. Missing native video tiles keep the avatar tile (no status words); no 3 s web-video fallback.
  * Kill switch: Prefs native_call_ui.
  */
 class NativeCallScreen(private val act: Activity, private val root: FrameLayout, private val actions: Actions) {
@@ -199,6 +199,7 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
     private fun onFirstRemoteFrame(id: String) {
         if (view == null || id != callId) return
         peerPresent = true; peerLeft = false; remoteFrame = true
+        if (ringOut != null && state == NativeCallFlow.Screen.ACTIVE) { ui.removeCallbacks(ringOutRelease); ringOut = null; ringOutEnd = null }
         render()
     }
     /** Durable-room entry: any ring is a separate invitation overlay. Alone with this leg up reads "Waiting for <name>…". */
@@ -207,7 +208,9 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
     private var ringOut: NativeCallFlow.RingOut? = null
     private var ringOutEnd: String? = null
     private var ringOutEnded = false
-    private val ringOutBanner get() = NativeCallFlow.ringOutBanner(ringOut, state, failed)
+    /** in_room reached; the banner holds for the callee's first frame (t6319u), released by [ringOutRelease]. */
+    private val ringOutBanner get() = NativeCallFlow.ringOutBanner(ringOut, state, failed, frameReady = false)
+    private val ringOutRelease = Runnable { if (ringOut != null && state == NativeCallFlow.Screen.ACTIVE) { ringOut = null; ringOutEnd = null; render() } }
     /** The other person's camera is on (their video is the big tile); off = their avatar tile. */
     private var remoteOn = false
     private var peerPresent = false
@@ -231,7 +234,12 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
             null -> Unit
             NativeCallFlow.Screen.FAILED -> showFailed(CallPresence.FAIL_MSG)
             NativeCallFlow.Screen.ENDED -> showEndCard(l.reason)
-            NativeCallFlow.Screen.ACTIVE -> { ringOut = null; ringOutEnd = null; set(sc); if (hidden) { hidden = false; view?.visibility = View.VISIBLE } }
+            NativeCallFlow.Screen.ACTIVE -> {
+                // Caller banner: Accept opens the pre-seeded room on her live video (t6319u): hold the banner for the
+                // first remote frame (bounded), then straight into the room. No banner -> unchanged.
+                if (ringOut != null) { ringOutEnd = null; ui.removeCallbacks(ringOutRelease); if (remoteFrame) ringOut = null else ui.postDelayed(ringOutRelease, NativeCallFlow.RING_OUT_FRAME_HOLD_MS) }
+                set(sc); if (hidden) { hidden = false; view?.visibility = View.VISIBLE }
+            }
             else -> set(sc)
         }
     }
@@ -297,7 +305,7 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
         ui.postDelayed(endLinger, 1800) // web engine.ts:93 ENDED_LINGER_MS
     }
 
-    private fun dismiss() { ui.removeCallbacks(endLinger); endedCard = false; ui.removeCallbacks(tick); ui.removeCallbacks(hideCtl); ui.removeCallbacks(presenceTick); ui.removeCallbacks(quickPeek); view?.let { root.removeView(it) }; view = null; state = null; lifecycle = null; endedReason = null; callId = null; hidden = false; establishedAt = 0L; nativeVideo = false; minimized = false; failed = false; failedText = null; link = false; remoteOn = false; peerPresent = false; peerLeft = false; remoteFrame = false; ringOut = null; ringOutEnd = null; ringOutEnded = false }
+    private fun dismiss() { ui.removeCallbacks(endLinger); ui.removeCallbacks(ringOutRelease); endedCard = false; ui.removeCallbacks(tick); ui.removeCallbacks(hideCtl); ui.removeCallbacks(presenceTick); ui.removeCallbacks(quickPeek); view?.let { root.removeView(it) }; view = null; state = null; lifecycle = null; endedReason = null; callId = null; hidden = false; establishedAt = 0L; nativeVideo = false; minimized = false; failed = false; failedText = null; link = false; remoteOn = false; peerPresent = false; peerLeft = false; remoteFrame = false; ringOut = null; ringOutEnd = null; ringOutEnded = false }
 
     private fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), act.resources.displayMetrics).toInt()
 
@@ -734,12 +742,16 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
             val t = NativeCallFlow.endedText(endedReason)
             status.text = if (endedSecs >= 0) "$t · " + NativeCallFlow.timer(endedSecs) else t
         } else {
-            val stageStatus = NativeCallFlow.statusText(state, lifecycle?.reason, link && (media || state == NativeCallFlow.Screen.ACTIVE), name.text?.toString().orEmpty(), peerPresent, peerLeft, remoteFrame)
+            val waitingLink = link && (media || state == NativeCallFlow.Screen.ACTIVE)
+            val stageStatus = NativeCallFlow.statusText(state, lifecycle?.reason, waitingLink, name.text?.toString().orEmpty(), peerPresent, peerLeft, remoteFrame)
             if (stageStatus.isNotEmpty()) status.text = stageStatus
-            else if (state == NativeCallFlow.Screen.ACTIVE && establishedAt > 0L) {
+            else if (remoteOn && NativeCallFlow.awaitingFirstFrame(state, waitingLink, peerPresent, remoteFrame)) {
+                // t6318u: their photo tile with no words until their first frame (never "Connecting video…"), then video + timer
+                status.text = ""
+            } else if (state == NativeCallFlow.Screen.ACTIVE && establishedAt > 0L) {
                 // answered with the first remote frame: the timer shows at once (0:00), not only from the first tick
                 status.text = NativeCallFlow.timer((SystemClock.elapsedRealtime() - establishedAt) / 1000)
-            }
+            } else status.text = ""
         }
         // Pre-answer (calling / ringing / connecting): the in-call row's look, same as iOS 133 CallScreen.controlRow:
         // Speaker / Mute / End call. Speaker and Mute run the very same in-call actions, enabled only once this

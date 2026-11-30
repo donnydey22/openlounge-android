@@ -85,11 +85,39 @@ class CallerBannerTest {
         s.onPageCall("call:peer", JSONObject().put("callId", "CB1").put("online", true)); assertBanner(root, s, "peer online", "Ringing…")
         ringOut(s, "CB1", "accepted"); assertBanner(root, s, "accepted, not in room yet", "Joining…")
         lc("CB1", "in_room")
-        assertFalse("in_room: banner gone", s.ringOutBannerShowing)
+        // t6319u: Accept opens the pre-seeded room on her live video: the banner holds through in_room until her first frame
+        assertBanner(root, s, "in_room before her first frame", "Joining…")
+        NativeCallScreen.onRemoteFrame("CB1")
+        assertFalse("first frame: banner gone", s.ringOutBannerShowing)
         val t = texts(root)
+        assertFalse("room: never Connecting $t", t.any { it.contains("Connecting") })
         assertTrue("in_room: Meet-style room row $t", t.contains("End call") && t.contains("Mute"))
         assertTrue("in_room: minimize", desc(root, "Minimize call")?.let { shown(it) } == true)
         lc("CB1", "terminal", "completed"); ShadowLooper.idleMainLooper(1900, TimeUnit.MILLISECONDS)
+    }
+
+    @Test fun bannerHoldIsBoundedThenRoomWithTileAndNoWords() {
+        val (_, root, s) = setup()
+        headerTap(s, "CB8"); lc("CB8", "connecting"); ringOut(s, "CB8", "ringing")
+        NativeCallScreen.onNativeMediaFlowing("CB8")
+        s.onPageCall("call:peer", JSONObject().put("callId", "CB8").put("online", true)); ringOut(s, "CB8", "accepted")
+        lc("CB8", "in_room")
+        assertBanner(root, s, "hold", "Joining…")
+        ShadowLooper.idleMainLooper(NativeCallFlow.RING_OUT_FRAME_HOLD_MS + 100, TimeUnit.MILLISECONDS)
+        assertFalse("cap: banner released into the room", s.ringOutBannerShowing)
+        val t = texts(root)
+        assertTrue("cap: room row $t", t.contains("End call") && t.contains("Mute"))
+        assertFalse("cap: never Connecting $t", t.any { it.contains("Connecting") })
+        NativeCallScreen.onRemoteFrame("CB8")
+        assertFalse("frame: never Connecting ${texts(root)}", texts(root).any { it.contains("Connecting") })
+        lc("CB8", "terminal", "completed"); ShadowLooper.idleMainLooper(1900, TimeUnit.MILLISECONDS)
+    }
+
+    @Test fun ringbackFollowsTheBanner() {
+        assertTrue(CallAudioPolicy.ringbackOnRingOut("ringing"))
+        for (st in listOf("accepted", "declined", "missed", "cancelled", "none", "")) assertFalse(st, CallAudioPolicy.ringbackOnRingOut(st))
+        assertEquals(android.media.AudioManager.STREAM_VOICE_CALL, CallAudioPolicy.ringbackStream(true))
+        assertEquals(android.media.AudioManager.STREAM_MUSIC, CallAudioPolicy.ringbackStream(false))
     }
 
     @Test fun ringTimeoutAndDeclineEndTheBanner() {
@@ -136,6 +164,8 @@ class CallerBannerTest {
     @Test fun flowPolicy() {
         for (st in listOf(S.RINGING, S.ANSWERING, S.JOINING, S.CONNECTING, S.ENDED, null)) assertTrue("$st", NativeCallFlow.ringOutBanner(R.PENDING, st, false))
         assertFalse(NativeCallFlow.ringOutBanner(R.ACCEPTED, S.ACTIVE, false))
+        assertTrue("in_room before her first frame: banner holds", NativeCallFlow.ringOutBanner(R.ACCEPTED, S.ACTIVE, false, frameReady = false))
+        assertEquals("Joining…", NativeCallFlow.ringOutStatus(R.RINGING, S.ACTIVE, null, null))
         assertFalse(NativeCallFlow.ringOutBanner(R.RINGING, S.CONNECTING, true))
         assertFalse(NativeCallFlow.ringOutBanner(null, S.CONNECTING, false))
         assertNull(NativeCallFlow.ringOutPhase("none", R.RINGING))

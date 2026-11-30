@@ -49,9 +49,17 @@ object NativeCallFlow {
         else -> current
     }
 
-    /** The banner replaces the call screen until in_room. A failure still gets the full failure screen (Call again). */
-    @JvmStatic fun ringOutBanner(ringOut: RingOut?, s: Screen?, failed: Boolean): Boolean =
-        ringOut != null && !failed && s != Screen.ACTIVE
+    /**
+     * The banner replaces the call screen until in_room. A failure still gets the full failure screen (Call again).
+     * Donny t6318u/t6319u ("her video is the room pre-seeded link"): after in_room the banner stays until the callee's
+     * first video frame (or [RING_OUT_FRAME_HOLD_MS]), so Accept opens the room on her live video, with no placeholder
+     * or connecting step in between. [frameReady] = that first frame (or the cap) arrived.
+     */
+    @JvmStatic @JvmOverloads fun ringOutBanner(ringOut: RingOut?, s: Screen?, failed: Boolean, frameReady: Boolean = true): Boolean =
+        ringOut != null && !failed && !(s == Screen.ACTIVE && frameReady)
+
+    /** Longest the caller banner waits in in_room for the callee's first frame before opening the room anyway. */
+    const val RING_OUT_FRAME_HOLD_MS = 2500L
 
     @JvmStatic fun ringOutEndText(wire: String, peer: String): String? = when (wire) {
         "missed" -> "No answer"
@@ -63,7 +71,7 @@ object NativeCallFlow {
     @JvmStatic fun ringOutStatus(ringOut: RingOut?, s: Screen?, reason: Reason?, endText: String?): String = when {
         endText != null -> endText
         s == Screen.ENDED -> endedText(reason)
-        ringOut == RingOut.ACCEPTED -> "Joining…"
+        ringOut == RingOut.ACCEPTED || s == Screen.ACTIVE -> "Joining…"
         else -> "Ringing…"
     }
 
@@ -125,11 +133,17 @@ object NativeCallFlow {
     ): String = when {
         waitingLink && !peerPresent && peerLeft -> "${firstName(peer)} left"
         waitingLink && !peerPresent -> waitingFor(peer)
-        waitingLink && !remoteFrame && (s == Screen.CONNECTING || s == Screen.JOINING || s == Screen.ANSWERING || s == Screen.ACTIVE) -> "Connecting video…"
+        // Donny t6318u "no more connecting video ever": before their first frame the room shows their photo tile and no words.
+        awaitingFirstFrame(s, waitingLink, peerPresent, remoteFrame) -> ""
         // in-room waiting words for an accepted ring or a link door whose own leg is not up yet (never "Connecting…")
         s == Screen.ANSWERING || s == Screen.JOINING || s == Screen.CONNECTING -> waitingFor(peer)
         else -> statusFor(s, reason)
     }
+
+    /** The other person is in the room but their first video frame has not been drawn: avatar tile, no status text. */
+    @JvmStatic fun awaitingFirstFrame(s: Screen?, waitingLink: Boolean, peerPresent: Boolean, remoteFrame: Boolean): Boolean =
+        waitingLink && peerPresent && !remoteFrame &&
+            (s == Screen.CONNECTING || s == Screen.JOINING || s == Screen.ANSWERING || s == Screen.ACTIVE)
 
     private fun firstName(peer: String): String = peer.trim().split(" ").firstOrNull()?.ifEmpty { null } ?: "them"
     @JvmStatic fun waitingFor(peer: String): String = "Waiting for ${firstName(peer)}…"

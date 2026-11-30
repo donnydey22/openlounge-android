@@ -42,8 +42,26 @@ public class NativeCallFlowTest {
     @Test public void linkActiveStageFollowsPresenceAndFirstFrame() {
         assertEquals("Waiting for Sam…", NativeCallFlow.statusText(NativeCallFlow.Screen.ACTIVE, null, true, "Sam Rivera", false, false, false));
         assertEquals("Sam left", NativeCallFlow.statusText(NativeCallFlow.Screen.ACTIVE, null, true, "Sam Rivera", false, true, false));
-        assertEquals("Connecting video…", NativeCallFlow.statusText(NativeCallFlow.Screen.ACTIVE, null, true, "Sam Rivera", true, false, false));
+        // t6318u: present before the first frame = their photo tile, no words (never "Connecting video…")
+        assertEquals("", NativeCallFlow.statusText(NativeCallFlow.Screen.ACTIVE, null, true, "Sam Rivera", true, false, false));
+        assertTrue(NativeCallFlow.awaitingFirstFrame(NativeCallFlow.Screen.ACTIVE, true, true, false));
+        assertFalse(NativeCallFlow.awaitingFirstFrame(NativeCallFlow.Screen.ACTIVE, true, true, true));
         assertEquals("", NativeCallFlow.statusText(NativeCallFlow.Screen.ACTIVE, null, true, "Sam Rivera", true, false, true));
+    }
+
+    /** Must-pass G13 (Donny t6318u "no more connecting video ever"): no status any state can produce contains "Connecting". */
+    @Test public void noConnectingTextReachableInAnyState() {
+        NativeCallFlow.Screen[] screens = java.util.Arrays.copyOf(NativeCallFlow.Screen.values(), NativeCallFlow.Screen.values().length + 1);
+        boolean[] tf = {false, true};
+        for (NativeCallFlow.Screen sc : screens)
+            for (OlCallLifecycle.Reason r : java.util.Arrays.copyOf(OlCallLifecycle.Reason.values(), OlCallLifecycle.Reason.values().length + 1))
+                for (boolean link : tf) for (boolean present : tf) for (boolean left : tf) for (boolean frame : tf) {
+                    String t = NativeCallFlow.statusText(sc, r, link, "Keiko Dey", present, left, frame);
+                    assertFalse(sc + " " + r + " link=" + link + " present=" + present + " left=" + left + " frame=" + frame + ": " + t, t.toLowerCase().contains("connecting"));
+                }
+        for (NativeCallFlow.Screen sc : screens) for (NativeCallFlow.RingOut ro : java.util.Arrays.copyOf(NativeCallFlow.RingOut.values(), NativeCallFlow.RingOut.values().length + 1))
+            for (String end : new String[]{null, "No answer"})
+                assertFalse(NativeCallFlow.ringOutStatus(ro, sc, null, end).toLowerCase().contains("connecting"));
     }
 
     /** Must-pass (Donny 12:54 MST Nov 29): no state of any entry path reads "Connecting…"; every live state is in-room. */

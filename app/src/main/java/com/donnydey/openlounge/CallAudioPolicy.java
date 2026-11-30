@@ -25,6 +25,24 @@ final class CallAudioPolicy {
         return "call:connected".equals(bridgeEvent) || "call:ended".equals(bridgeEvent);
     }
 
+    /**
+     * DM header video caller banner (Donny Nov 29 2026, t6318u): the page's call:ringOut drives the ringback while the
+     * banner rings -- "ringing" starts it; accepted / declined / missed / cancelled / none stop it. Returns TRUE to start,
+     * FALSE to stop.
+     */
+    static boolean ringbackOnRingOut(String state) {
+        return "ringing".equals(state);
+    }
+
+    /** Safety cap for the banner ringback: the server's ring timeout (30 s) plus slack, in case no end frame arrives. */
+    static final long RING_OUT_RINGBACK_CAP_MS = 40_000L;
+
+    /** The banner's leg is already up in the pre-seeded room, so the device may be in communication mode: play on the
+     *  voice stream there (the media stream is attenuated / re-routed in that mode), else on the media stream. */
+    static int ringbackStream(boolean inCommunication) {
+        return inCommunication ? android.media.AudioManager.STREAM_VOICE_CALL : android.media.AudioManager.STREAM_MUSIC;
+    }
+
     /** incoming ringtone: reset the session to ring shape only when no call is live (ringtone only, never mid-call) */
     public static boolean prepareRingtoneOn(String bridgeEvent, boolean callLive) {
         return "call:ringtonePrepare".equals(bridgeEvent) && !callLive;
