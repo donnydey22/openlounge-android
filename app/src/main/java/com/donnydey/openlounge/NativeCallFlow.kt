@@ -131,7 +131,12 @@ object NativeCallFlow {
         peerLeft: Boolean = false,
         remoteFrame: Boolean = false,
         peerDropped: Boolean = false,
+        selfRejoining: Boolean = false,
+        secs: Long = 0L,
     ): String = when {
+        // Round 7 (Donny t6357u, Daily style): THIS phone's own leg is rejoining a room it was already in —
+        // "Reconnecting… · m:ss", never the first-join "Waiting for <name>…" and never blank (same rule as iOS).
+        selfRejoining -> reconnectingText(secs)
         // Donny t6350u: the other person ended (left) or their app / network went away (server offline notice): a clear
         // waiting state, the timer stops, the room stays live so they can rejoin (their return flips back).
         waitingLink && !peerPresent && peerLeft -> "${firstName(peer)} left · waiting"
@@ -184,4 +189,11 @@ object NativeCallFlow {
     }
 
     @JvmStatic fun timer(sec: Long): String = String.format("%d:%02d", sec / 60, sec % 60)
+
+    /** Own-leg rejoin status (round 7): the timer keeps running under the words. */
+    @JvmStatic fun reconnectingText(secs: Long): String = if (secs > 0) "Reconnecting… · ${timer(secs)}" else "Reconnecting…"
+
+    /** Own leg rejoining = a call link room whose media this phone already had, now without its media leg. */
+    @JvmStatic fun selfRejoining(link: Boolean, hadMedia: Boolean, mediaUp: Boolean, failed: Boolean): Boolean =
+        link && hadMedia && !mediaUp && !failed
 }

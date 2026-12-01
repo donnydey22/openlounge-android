@@ -51,6 +51,8 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
         }
         @JvmStatic fun onNativeMediaEnded(id: String) {
             mediaUp.remove(id); remoteCam.remove(id); remoteMic.remove(id)
+            // Round 7: the open screen learns its own leg went down (a link room then reads "Reconnecting… · m:ss")
+            screens.toList().forEach { it.onMediaDown(id) }
             // Terminal snapshots remain briefly for the end card, then all per-call static metadata is pruned.
             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                 latest.remove(id); mediaUp.remove(id); remoteCam.remove(id); remoteMic.remove(id)
@@ -136,8 +138,10 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
 
     private val tick = object : Runnable {
         override fun run() {
-            if (state != NativeCallFlow.Screen.ACTIVE) return
-            if (link && (!peerPresent || !remoteFrame)) render()
+            // Round 7: the timer keeps running under "Reconnecting…" while this phone's own leg rejoins
+            val rejoining = establishedAt > 0L && NativeCallFlow.selfRejoining(link, hadMedia, media, failed)
+            if (state != NativeCallFlow.Screen.ACTIVE && !rejoining) return
+            if (rejoining || (link && (!peerPresent || !remoteFrame))) render()
             else status.text = NativeCallFlow.timer((SystemClock.elapsedRealtime() - establishedAt) / 1000)
             ui.postDelayed(this, 1000)
         }
@@ -174,7 +178,17 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
         if (view != null && CallPresence.hasField(m) && (id.isEmpty() || id == callId)) applyPresence(CallPresence.fromMessage(m))
     }
 
-    private fun onMediaUp(id: String) { if (view != null && id == callId) { media = true; render() } }
+    private fun onMediaUp(id: String) { if (view != null && id == callId) { media = true; hadMedia = true; render() } }
+    private fun onMediaDown(id: String) {
+        if (view == null || id != callId || !media) return
+        media = false; remoteOn = false; render()
+        if (establishedAt > 0L) { ui.removeCallbacks(tick); ui.post(tick) }
+    }
+    /** Round 7: this phone's media leg was up in this call (a later drop of a link room's own leg is a rejoin). */
+    private var hadMedia = false
+    private var prevStateForTick: NativeCallFlow.Screen? = null
+    @get:androidx.annotation.VisibleForTesting internal val selfRejoiningForTest: Boolean
+        get() = NativeCallFlow.selfRejoining(link, hadMedia, media, failed)
     private fun onRemoteMic(id: String, muted: Boolean) { if (view != null && id == callId) { remoteMuted = muted; render() } }
     private var remoteMuted = false
     private lateinit var muteBadge: android.widget.ImageView
@@ -267,7 +281,7 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
     private var incomingPresence: Pair<String, String?>? = null
 
     private fun begin(id: String, peer: String, v: Boolean, photo: String = "", presence: String? = null) {
-        val keepLink = link; dismiss(); link = keepLink; callId = id; remoteOn = id in remoteCam; remoteMuted = id in remoteMic; peerPresent = false; peerLeft = false; peerDropped = false; remoteFrame = false; video = v; camOn = v; muted = false; speakerOn = v; facing = "user"; failed = false; failedText = null; media = id in mediaUp; lifecycle = null; endedReason = null
+        val keepLink = link; dismiss(); link = keepLink; callId = id; remoteOn = id in remoteCam; remoteMuted = id in remoteMic; peerPresent = false; peerLeft = false; peerDropped = false; remoteFrame = false; video = v; camOn = v; muted = false; speakerOn = v; facing = "user"; failed = false; failedText = null; media = id in mediaUp; hadMedia = media; lifecycle = null; endedReason = null
         if (!Prefs.nativeCallUi(act)) { callId = null; return }
         photoLoading = null
         build(); name.text = peer.ifEmpty { act.getString(R.string.app_name) }; loadPhoto(id, photo)
@@ -279,6 +293,8 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
 
     private fun set(s: NativeCallFlow.Screen) { if (view == null) return; state = s
         if (s == NativeCallFlow.Screen.ACTIVE && establishedAt == 0L) { establishedAt = SystemClock.elapsedRealtime(); ui.post(tick) }
+        else if (s == NativeCallFlow.Screen.ACTIVE && prevStateForTick != NativeCallFlow.Screen.ACTIVE) { ui.removeCallbacks(tick); ui.post(tick) } // back in the room after a rejoin
+        prevStateForTick = s
         render() }
 
     private var failed = false
@@ -317,7 +333,7 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
     /** Ring outcome / failure words only (never for a normal end). Not an end card: no name row, no buttons, no timer. */
     private var outcomeNotice: String? = null
 
-    private fun dismiss() { pip = false; outcomeNotice = null; ui.removeCallbacks(endLinger); ui.removeCallbacks(ringOutRelease); ui.removeCallbacks(tick); ui.removeCallbacks(hideCtl); ui.removeCallbacks(presenceTick); ui.removeCallbacks(quickPeek); view?.let { root.removeView(it) }; view = null; state = null; lifecycle = null; endedReason = null; callId = null; hidden = false; establishedAt = 0L; nativeVideo = false; failed = false; failedText = null; link = false; remoteOn = false; peerPresent = false; peerLeft = false; peerDropped = false; remoteFrame = false; ringOut = null; ringOutEnd = null; ringOutEnded = false }
+    private fun dismiss() { pip = false; outcomeNotice = null; ui.removeCallbacks(endLinger); ui.removeCallbacks(ringOutRelease); ui.removeCallbacks(tick); ui.removeCallbacks(hideCtl); ui.removeCallbacks(presenceTick); ui.removeCallbacks(quickPeek); view?.let { root.removeView(it) }; view = null; state = null; lifecycle = null; endedReason = null; callId = null; hidden = false; establishedAt = 0L; hadMedia = false; prevStateForTick = null; nativeVideo = false; failed = false; failedText = null; link = false; remoteOn = false; peerPresent = false; peerLeft = false; peerDropped = false; remoteFrame = false; ringOut = null; ringOutEnd = null; ringOutEnded = false }
 
     private fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), act.resources.displayMetrics).toInt()
 
@@ -703,7 +719,9 @@ class NativeCallScreen(private val act: Activity, private val root: FrameLayout,
             failBanner.text = failedText ?: CallPresence.FAIL_MSG
         } else {
             val waitingLink = link && (media || state == NativeCallFlow.Screen.ACTIVE)
-            val stageStatus = NativeCallFlow.statusText(state, lifecycle?.reason, waitingLink, name.text?.toString().orEmpty(), peerPresent, peerLeft, remoteFrame, peerDropped)
+            val rejoining = NativeCallFlow.selfRejoining(link, hadMedia, media, failed)
+            val secs = if (establishedAt > 0L) (SystemClock.elapsedRealtime() - establishedAt) / 1000 else 0L
+            val stageStatus = NativeCallFlow.statusText(state, lifecycle?.reason, waitingLink && !rejoining, name.text?.toString().orEmpty(), peerPresent, peerLeft, remoteFrame, peerDropped, rejoining, secs)
             // t6350u: the peer left / dropped → their avatar dims and the timer stops (the status line is the waiting words)
             val gone = waitingLink && !peerPresent && (peerLeft || peerDropped)
             avatar.alpha = if (gone) 0.45f else 1f; photoView.imageAlpha = if (gone) 115 else 255
